@@ -5,8 +5,8 @@ import (
 	"strings"
 
 	"zhanghefan123/security_topology/modules/entities/real_entities/atlas/entities"
-	"zhanghefan123/security_topology/utils/extract"
-	"zhanghefan123/security_topology/utils/file"
+	fsutil "zhanghefan123/security_topology/utils/fs"
+	textutil "zhanghefan123/security_topology/utils/text"
 )
 
 // 路径文件初始化过程中的步骤名称。
@@ -34,7 +34,7 @@ func (g *Graph) InitFromPathsFile() error {
 // LoadNodesAndPathsFromPathsFile 读取路径文件，并复用同名节点构建路径列表。
 // 文件中的每一行表示一条路径，节点之间使用 "->" 分隔；路径编号从 1 开始。
 func (g *Graph) LoadNodesAndPathsFromPathsFile() error {
-	content, err := file.ReadFile(g.PathsFilePath)
+	content, err := fsutil.ReadFile(g.PathsFilePath)
 	if err != nil {
 		return fmt.Errorf("cannot find path: %v", err)
 	}
@@ -48,7 +48,7 @@ func (g *Graph) LoadNodesAndPathsFromPathsFile() error {
 
 		for _, nodeName := range nodeNames {
 			var graphNode *entities.Node
-			nodeIndex, _ := extract.NumberFromString(nodeName)
+			nodeIndex, _ := textutil.NumberFromString(nodeName)
 
 			// 同一个节点可能出现在多条路径中，只在首次遇到时加入图。
 			if existingNode, ok := g.NameToNodeMapping[nodeName]; ok {
@@ -138,12 +138,12 @@ func (g *Graph) FindSplitPointsAndCorrespondingPaths() error {
 	for splitNodeName, pathToTargetNode := range splitNodeToPathTarget {
 		targetNodeToPathIDs := make(map[int][]int)
 		for pathID, targetNodeName := range pathToTargetNode {
-			targetNodeID, _ := extract.NumberFromString(targetNodeName)
+			targetNodeID, _ := textutil.NumberFromString(targetNodeName)
 			targetNodeToPathIDs[targetNodeID] = append(targetNodeToPathIDs[targetNodeID], pathID)
 		}
 
 		for targetNodeID, pathIDs := range targetNodeToPathIDs {
-			splitNodeID, _ := extract.NumberFromString(splitNodeName)
+			splitNodeID, _ := textutil.NumberFromString(splitNodeName)
 			relationship := &entities.Relationship{
 				SplitNodeId:        splitNodeID,
 				ForwardingTargetId: targetNodeID,

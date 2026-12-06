@@ -1,13 +1,5 @@
 package normal_node
 
-import (
-	"fmt"
-	"os"
-	"path/filepath"
-	"zhanghefan123/security_topology/configs"
-	"zhanghefan123/security_topology/utils/dir"
-)
-
 const (
 	FrrV6StartInfo = `frr version 9.1.0
 frr defaults traditional
@@ -15,15 +7,31 @@ hostname %s
 log syslog informational
 service integrated-vtysh-config
 !
+ipv6 prefix-list OSPF6-BUSINESS seq 10 deny fd00:5e6::/32 le 128
+ipv6 prefix-list OSPF6-BUSINESS seq 20 deny fd00:5e7::/32 le 128
+ipv6 prefix-list OSPF6-BUSINESS seq 30 deny fd00:5e8::/32 le 128
+ipv6 prefix-list OSPF6-BUSINESS seq 40 deny fd00:5e9::/32 le 128
+ipv6 prefix-list OSPF6-BUSINESS seq 100 permit any
+ipv6 prefix-list PLAIN-IPV6-SERVICE seq 10 permit %s/128
+route-map PLAIN-IPV6-SERVICE permit 10
+	match ipv6 address prefix-list PLAIN-IPV6-SERVICE
+exit
+!
+interface lo
+	ipv6 address %s/128
+!
 router ospf6
 	ospf6 router-id %d.%d.%d.%d
- 	redistribute connected
-	area 0.0.0.0 range ::/0
+	redistribute connected route-map PLAIN-IPV6-SERVICE
 exit
 !
 `
 	InterfaceV6Command = `interface %s
+	ipv6 ospf6 advertise prefix-list OSPF6-BUSINESS
 	ipv6 ospf6 area 0.0.0.0
+	ipv6 ospf6 network point-to-point
+	ipv6 ospf6 hello-interval 5
+	ipv6 ospf6 dead-interval 20
 !
 `
 
@@ -33,50 +41,6 @@ line vty
 `
 )
 
-// GenerateOspfV3FrrConfig 进行 frr 配置文件的生成
-func (normalNode *NormalNode) GenerateOspfV3FrrConfig(routerId int) error {
-	finalConfigStr := ""
-
-	frrStartInfo := fmt.Sprintf(FrrV6StartInfo, normalNode.ContainerName, routerId, routerId, routerId, routerId)
-
-	finalConfigStr += frrStartInfo
-
-	// 遍历所有的接口
-	for _, intf := range normalNode.IfNameToInterfaceMap {
-		interfaceCommand := fmt.Sprintf(InterfaceV6Command, intf.IfName)
-		finalConfigStr += interfaceCommand
-	}
-
-	// 添加尾部
-	finalConfigStr += FrrEndV6Info
-
-	// 获取路径
-	// /simulation/containerName/route
-	simulationDir := configs.TopConfiguration.PathConfig.ConfigGeneratePath
-	outputDir := filepath.Join(simulationDir, normalNode.ContainerName, "route")
-
-	// 进行路径的创建
-	err := dir.Generate(outputDir)
-	if err != nil {
-		return fmt.Errorf("GenerateOspfV3FrrConfig err: %s", err)
-	}
-
-	var f *os.File
-	// 创建一个文件
-	// /simulation/containerName/route/frr.conf
-	f, err = os.Create(fmt.Sprintf("%s/frr.conf", outputDir))
-	defer func(f *os.File) {
-		fileCloseErr := f.Close()
-		if err == nil {
-			err = fileCloseErr
-		}
-	}(f)
-	if err != nil {
-		return fmt.Errorf("error create file %v", err)
-	}
-	_, err = f.WriteString(finalConfigStr)
-	if err != nil {
-		return fmt.Errorf("fail to write file %v", err)
-	}
-	return nil
+func (n *NormalNode) GenerateOspfV3FrrConfig(routerID int) error {
+	return n.GenerateFrrConfig(routerID, "ospfv3")
 }

@@ -3,9 +3,10 @@ package performance_monitor
 import (
 	"fmt"
 	"os"
-	"zhanghefan123/security_topology/api/chain_api"
+
+	"zhanghefan123/security_topology/api/chain_api/benchmark"
 	"zhanghefan123/security_topology/cmd/variables"
-	"zhanghefan123/security_topology/utils/file"
+	fsutil "zhanghefan123/security_topology/utils/fs"
 )
 
 const (
@@ -72,7 +73,7 @@ func (mm *MonitorManager) removeSteps(removeSteps []map[string]RemoveModule) (er
 // RemovePerformanceMonitors 进行所有的容器性能监视器的删除
 func (mm *MonitorManager) RemovePerformanceMonitors() error {
 	if _, ok := mm.MonitorManagerStopSteps[RemovePerformanceMonitors]; ok {
-		monitorManagerLogger.Infof("already remove interface rate monitors")
+		monitorManagerLogger.Debugf("already remove interface rate monitors")
 		return nil
 	}
 
@@ -91,40 +92,47 @@ func (mm *MonitorManager) RemovePerformanceMonitors() error {
 
 	// 进行 globalTxRateRecorder 的重置 (负责统计从最开始以来的tps rate的)
 	// ---------------------------------------------------------------------------------------------------
-	err = chain_api.StopGloablTxRateRecorder()
+	err = benchmark.StopExperiment()
 	if err != nil {
 		return fmt.Errorf("stop global tx rate recorder")
 	}
 	// ---------------------------------------------------------------------------------------------------
 
 	mm.MonitorManagerStopSteps[RemovePerformanceMonitors] = struct{}{}
-	monitorManagerLogger.Infof("remove interface rate monitors")
+	monitorManagerLogger.Debugf("remove interface rate monitors")
 	return nil
 }
 
 // StopLocalServices 进行本地服务的停止
 func (mm *MonitorManager) StopLocalServices() error {
 	if _, ok := mm.MonitorManagerStopSteps[StopLocalServices]; ok {
-		monitorManagerLogger.Infof("already execute stop local services")
+		monitorManagerLogger.Debugf("already execute stop local services")
 		return nil
 	}
 
 	// 停止 etcd watch
-	mm.serviceContextCancelFunc()
+	if mm.serviceContextCancelFunc != nil {
+		mm.serviceContextCancelFunc()
+	}
 	mm.EtcdWatchWaitGroup.Wait()
 
 	// 停止 calculateMaxHeight
-	mm.StopChannel <- struct{}{}
+	if _, started := mm.MonitorManagerStartSteps[StartCaculateMaxHeight]; started {
+		mm.StopChannel <- struct{}{}
+	}
 	mm.WaitGroup.Wait()
 
 	mm.MonitorManagerStopSteps[StopLocalServices] = struct{}{}
-	monitorManagerLogger.Infof("execute stop local services")
+	monitorManagerLogger.Debugf("execute stop local services")
 	return nil
 }
 
 func (mm *MonitorManager) WriteHeightIntoFile() error {
+	if _, started := mm.MonitorManagerStartSteps[StartCaculateMaxHeight]; !started {
+		return nil
+	}
 	if _, ok := mm.MonitorManagerStopSteps[WriteHeightIntoFile]; ok {
-		monitorManagerLogger.Infof("already execute write result into file")
+		monitorManagerLogger.Debugf("already execute write result into file")
 		return nil
 	}
 
@@ -144,12 +152,12 @@ func (mm *MonitorManager) WriteHeightIntoFile() error {
 			finalString += fmt.Sprintf("%f", mm.MaxBlockHeightListAll[index]) + ","
 		}
 	}
-	err = file.WriteStringIntoFile(fmt.Sprintf("%s/max_block_height_list.txt", directory), finalString)
+	err = fsutil.WriteStringIntoFile(fmt.Sprintf("%s/max_block_height_list.txt", directory), finalString)
 	if err != nil {
 		return fmt.Errorf("write result into file failed: %v", err)
 	}
 
 	mm.MonitorManagerStopSteps[WriteHeightIntoFile] = struct{}{}
-	monitorManagerLogger.Infof("execute write result into file")
+	monitorManagerLogger.Debugf("execute write result into file")
 	return nil
 }

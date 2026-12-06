@@ -3,18 +3,19 @@ package steps
 import (
 	"fmt"
 	"math"
-	"zhanghefan123/security_topology/modules/entities/real_entities/online/entities"
-	"zhanghefan123/security_topology/modules/entities/real_entities/online/types"
-	"zhanghefan123/security_topology/utils/probs"
 
 	"chainmaker.org/chainmaker/common/v2/random/uuid"
+
+	"zhanghefan123/security_topology/modules/entities/real_entities/online/entities"
+	"zhanghefan123/security_topology/modules/entities/real_entities/online/types"
+	"zhanghefan123/security_topology/utils/probability"
 )
 
 // StartExp3 进行 simulator 的运行
 func (s *Simulator) StartExp3() error {
 	// Phase 1: Initialization
 	// Phase 1.1 initialize the weights, illegal ratios, and gains for each simDirectedPvLink,
-	for _, simDirectedPvLink := range s.SimGraph.SimDirectedAbsLinks {
+	for _, simDirectedPvLink := range s.SimGraph.Edges {
 		simDirectedPvLink.LegalRatios = append(simDirectedPvLink.LegalRatios, 0)
 		simDirectedPvLink.Weights = append(simDirectedPvLink.Weights, 1)
 		simDirectedPvLink.RectifiedGains = append(simDirectedPvLink.RectifiedGains, 0)
@@ -43,19 +44,15 @@ func (s *Simulator) StartExp3() error {
 		// Phase 2.1 judge if it is necessary to execute the event
 		for index, simEvent := range s.SimEvents {
 			if epoch == simEvent.StartEpoch {
-				for _, updateRouter := range simEvent.UpdateRouters {
-					if selectedAbstractNormalRouter, ok := s.SimGraph.SimAbstractNodesMapping[updateRouter.NormalRouterName]; ok {
-						var selectedNormalRouter *entities.SimNormalRouter
-						if selectedNormalRouter, ok = selectedAbstractNormalRouter.ActualNode.(*entities.SimNormalRouter); ok {
-							err := selectedNormalRouter.Reset(updateRouter.StartCorruptRatio, updateRouter.EndCorruptRatio,
-								updateRouter.StartCorruptSpecialRatio, updateRouter.EndCorruptSpecialRatio)
-							if err != nil {
-								return fmt.Errorf("reset router %s err due to %w", updateRouter.NormalRouterName, err)
-							}
-						}
-					} else {
-						return fmt.Errorf("cannot find the normal router with description: %s\n", updateRouter.NormalRouterName)
+				for _, update := range simEvent.UpdateEdges {
+					edge := s.SimGraph.EdgeMapping[update.EdgeID]
+					if edge == nil {
+						return fmt.Errorf("unknown edge %s", update.EdgeID)
 					}
+					if err := update.Fault.Validate(); err != nil {
+						return err
+					}
+					edge.Fault = update.Fault
 				}
 				// delete the event
 				s.SimEvents = append(s.SimEvents[:index], s.SimEvents[index+1:]...)
@@ -83,7 +80,7 @@ func (s *Simulator) StartExp3() error {
 		// Phase 2.3 calculate the probability of choosing each edge e
 		// Phase 2.3.1 calculate the explore probability for each edge based on the path probability
 		for _, simPath := range s.SimGraph.AvailablePaths {
-			for _, directedPvLink := range simPath.DirectedAbsLinks {
+			for _, directedPvLink := range simPath.Edges {
 				edgeExploreProb := simPath.ExploreProbabilities[epoch-1]
 				if len(directedPvLink.ExploreProbabilities) == (epoch - 1) {
 					directedPvLink.ExploreProbabilities = append(directedPvLink.ExploreProbabilities, edgeExploreProb)
@@ -109,7 +106,7 @@ func (s *Simulator) StartExp3() error {
 		for _, simPath := range s.SimGraph.AvailablePaths {
 			pathProbabilities = append(pathProbabilities, simPath.ExploreProbabilities[epoch-1])
 		}
-		selectedPathIndex := probs.SampleDiscrete(pathProbabilities)
+		selectedPathIndex := probability.SampleDiscrete(pathProbabilities)
 		currentEpochSelectedPath := s.SimGraph.AvailablePaths[selectedPathIndex]
 		var sourceAbs *entities.SimAbstractNode
 		var source *entities.SimEndHost
@@ -195,7 +192,7 @@ func (s *Simulator) StartExp3() error {
 		}
 		fmt.Printf("counts: %s\n", finalString)
 
-		directedAbsLinks, directedAbsLinksMapping := currentEpochSelectedPath.GetDirectedAbsLinks() // 注意这个 abs links 既包括开头的 access link 还包括结尾的 access link
+		directedAbsLinks, directedAbsLinksMapping := currentEpochSelectedPath.GetEdges() // 注意这个 abs links 既包括开头的 access link 还包括结尾的 access link
 		_, pvRoutersMapping := currentEpochSelectedPath.GetPvRouters()
 
 		if s.SimulatorParams.SimulationStrategy == types.SimStrategy_PerBatchBloomFilter {
@@ -320,8 +317,8 @@ func (s *Simulator) StartExp3() error {
 		}
 
 		// for the undetected link the legal ratio should be set to 1
-		var directedAbsLink *entities.SimDirectedAbsLink
-		for _, directedAbsLink = range s.SimGraph.SimDirectedAbsLinks {
+		var directedAbsLink *entities.SimEdge
+		for _, directedAbsLink = range s.SimGraph.Edges {
 			if _, ok = directedAbsLinksMapping[directedAbsLink.Description]; !ok {
 				directedAbsLink.LegalRatios = append(directedAbsLink.LegalRatios, 0)
 			}
@@ -329,7 +326,7 @@ func (s *Simulator) StartExp3() error {
 
 		// 2.7 unbiased gain estimation
 		// traverse each edge
-		for _, directedPvLink := range s.SimGraph.SimDirectedAbsLinks {
+		for _, directedPvLink := range s.SimGraph.Edges {
 			// 如果是选中的链路
 			if _, ok = directedAbsLinksMapping[directedPvLink.Description]; ok {
 				// calculate the legal ratio
@@ -383,7 +380,7 @@ func (s *Simulator) StartExp3() error {
 
 		// 2.8 update the weights if edges and paths
 		// 2.8.1 update the edge weights
-		for _, directedPvLink := range s.SimGraph.SimDirectedAbsLinks {
+		for _, directedPvLink := range s.SimGraph.Edges {
 			currentEpochWeight := directedPvLink.Weights[epoch-1] * math.Exp(s.SimulatorParams.LearningRate*directedPvLink.RectifiedGains[epoch])
 			directedPvLink.Weights = append(directedPvLink.Weights, currentEpochWeight)
 		}
@@ -446,9 +443,7 @@ func (s *Simulator) GetEstimatedGain(deliveryRatio float64) float64 {
 func (s *Simulator) EstablishSession(sessionId string, simPath *entities.SimPath) error {
 	for index, simAbstractNode := range simPath.NodeList {
 		if index != 0 { // the first endhost is the source
-			if simAbstractNode.Type == types.SimNetworkNodeType_NormalRouter {
-				// do nothing
-			} else if simAbstractNode.Type == types.SimNetworkNodeType_PathValidationRouter {
+			if simAbstractNode.Type == types.SimNetworkNodeType_PathValidationRouter {
 				if pvRouter, ok := simAbstractNode.ActualNode.(*entities.SimPathValidationRouter); ok {
 					err := pvRouter.EstablishSession(sessionId, uint(s.SimulatorParams.SizeOfBloomFilter), uint(s.SimulatorParams.HashOfBloomFilter))
 					if err != nil {
@@ -474,9 +469,7 @@ func (s *Simulator) EstablishSession(sessionId string, simPath *entities.SimPath
 func (s *Simulator) DestroySession(sessionId string, simPath *entities.SimPath) error {
 	for index, abstractSimNode := range simPath.NodeList {
 		if index != 0 { // the first endhost is the source
-			if abstractSimNode.Type == types.SimNetworkNodeType_NormalRouter {
-				// do nothing
-			} else if abstractSimNode.Type == types.SimNetworkNodeType_PathValidationRouter {
+			if abstractSimNode.Type == types.SimNetworkNodeType_PathValidationRouter {
 				if pvRouter, ok := abstractSimNode.ActualNode.(*entities.SimPathValidationRouter); ok {
 					err := pvRouter.DestroySession(sessionId)
 					if err != nil {
@@ -503,15 +496,10 @@ func (s *Simulator) ForwardPacket(packet *entities.SimPacket, selectedPath *enti
 	reversePath := make([]*entities.SimAbstractNode, 0)
 	for index, abstractSimNode := range selectedPath.NodeList {
 		if index != 0 { // 源节点不进行处理
-			// 1. 进行 normal router 的转发
-			if abstractSimNode.Type == types.SimNetworkNodeType_NormalRouter {
-				if router, ok := abstractSimNode.ActualNode.(*entities.SimNormalRouter); ok {
-					err := router.ProcessPacket(packet)
-					if err != nil {
-						return fmt.Errorf("process packet failed: %w", err)
-					}
-				}
-			} else if abstractSimNode.Type == types.SimNetworkNodeType_PathValidationRouter { // 2. 进行 pv router 的转发
+			if selectedPath.Edges[index-1].Inject(packet) {
+				break
+			}
+			if abstractSimNode.Type == types.SimNetworkNodeType_PathValidationRouter {
 				if pvRouter, ok := abstractSimNode.ActualNode.(*entities.SimPathValidationRouter); ok {
 					dropPacket, ackPacket, err := pvRouter.ProcessPacket(packet, simulationStrategy)
 					if err != nil {
@@ -554,14 +542,7 @@ func (s *Simulator) ForwardPacket(packet *entities.SimPacket, selectedPath *enti
 // ForwardAck 沿着反向路径进行 ack 的发送
 func (s *Simulator) ForwardAck(reversePath []*entities.SimAbstractNode, ackPacket *entities.SimPacket, simulationStrategy types.SimStrategy) error {
 	for _, abstractSimNode := range reversePath {
-		if abstractSimNode.Type == types.SimNetworkNodeType_NormalRouter { // 1. 进行 normal router 的处理
-			if router, ok := abstractSimNode.ActualNode.(*entities.SimNormalRouter); ok {
-				err := router.ProcessPacket(ackPacket)
-				if err != nil {
-					return fmt.Errorf("process packet failed: %w", err)
-				}
-			}
-		} else if abstractSimNode.Type == types.SimNetworkNodeType_PathValidationRouter { // 2. 进行 path validation router 的处理
+		if abstractSimNode.Type == types.SimNetworkNodeType_PathValidationRouter {
 			if pvRouter, ok := abstractSimNode.ActualNode.(*entities.SimPathValidationRouter); ok {
 				dropPacket, _, err := pvRouter.ProcessPacket(ackPacket, simulationStrategy)
 				if err != nil {
@@ -626,12 +607,8 @@ func (s *Simulator) FindBestSimPathFromGodPerspective(currentEpoch int) (*entiti
 		simPathLoss := 0.0
 		for _ = range currentEpoch {
 			deliveryRatio := 1.0
-			for _, pvLink := range simPath.DirectedAbsLinks {
-				if simNormalRouter, ok := pvLink.Intermediate.ActualNode.(*entities.SimNormalRouter); ok {
-					deliveryRatio = deliveryRatio * (1 - (simNormalRouter.StartCorruptRatio+simNormalRouter.EndCorruptRatio)/2)
-				} else {
-					return nil, 0, fmt.Errorf("cannot get intermediate node")
-				}
+			for _, pvLink := range simPath.Edges {
+				deliveryRatio *= 1 - pvLink.LossProbability()
 			}
 			simPathLoss += float64(s.SimulatorParams.NumberOfPktsPerBatch) * (1.0 - deliveryRatio)
 		}

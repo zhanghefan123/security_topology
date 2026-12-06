@@ -1,0 +1,28 @@
+{
+  "active_receive_goodput_mbit_s": 39.48242398263345,
+  "active_receive_seconds": 29.916289246059023,
+  "destination_node": "LirNode-5",
+  "elapsed_seconds": 35,
+  "experiment_name": "2f8240c5761c3c4abe817843a131b90d",
+  "goodput_mbit_s": 33.74764617142857,
+  "group_ipv4": null,
+  "measurement_window": "configured experiment duration; UDP includes arrivals during 2-second drain",
+  "message_count_note": "application-delivered datagrams; excludes MAB feedback and headers",
+  "message_count_unit": "UDP datagram",
+  "network_layer": "SEC_PATH_MAB",
+  "received_datagrams": 288371,
+  "received_messages": 288371,
+  "received_payload_bytes": 147645952,
+  "source_node": "LirNode-1",
+  "status": "success",
+  "streams": [
+    {
+      "first_byte_at": 891030.706663208,
+      "last_byte_at": 891060.622952454,
+      "received_datagrams": 288371,
+      "received_payload_bytes": 147645952,
+      "status": "success"
+    }
+  ],
+  "transport": "UDP"
+}

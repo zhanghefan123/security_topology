@@ -20,10 +20,9 @@ chain_maker_config:
   speed_check: false
   blocks_per_proposer: 100000
   ddos_warning_rate: 7 # Mbps
-  chainmaker_go_project_path: /home/zhf/Projects/emulator/chainmaker-go
+  chainmaker_go_project_path: /home/zhf/Projects/emulator/chainmaker-go-new/chainmaker-go
   chainmaker_build: ./build
   templates_file_path: ../resources/templates
-  start_defence_key: "start_defence"
 
 
 path_config:

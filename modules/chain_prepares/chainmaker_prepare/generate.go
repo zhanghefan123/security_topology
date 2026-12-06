@@ -2,14 +2,17 @@ package chainmaker_prepare
 
 import (
 	"fmt"
-	"github.com/docker/docker/pkg/fileutils"
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
+	"strings"
+
+	"github.com/docker/docker/pkg/fileutils"
+
 	"zhanghefan123/security_topology/configs"
-	"zhanghefan123/security_topology/utils/file"
+	"zhanghefan123/security_topology/modules/chain_prepares/chainmaker_runtime"
+	fsutil "zhanghefan123/security_topology/utils/fs"
 )
 
 const (
@@ -29,17 +32,14 @@ const (
 	GenerateBcYml         = "GenerateBcYml"
 	ModifyBcYml           = "ModifyBcYml"
 	GenerateChainMakerYml = "GenerateChainMakerYml"
-	CopyPrepareFiles      = "CopyPrepareFiles"
+	GenerateSDKConfig     = "GenerateSDKConfig"
+	ValidatePreparedFiles = "ValidatePreparedFiles"
 )
 
 const (
 	Resources               = "Resources"
-	ChainMakerBuild         = "ChainMakerBuild"
 	Templates               = "Templates"
-	BuildConfig             = "BuildConfig"
 	BuildCryptoConfig       = "BuildCryptoConfig"
-	TestData                = "TestData"
-	MultiNode               = "MultiNode"
 	ChainMakerCryptoGenBin  = "ChainMakerCryptoGenBin"
 	CryptoConfigOldFileName = "CryptoConfigOldFileName"
 	CryptoConfigNewFileName = "CryptoConfigNewFileName"
@@ -47,12 +47,35 @@ const (
 	PKCS11NewFileName       = "PKCS11NewFileName"
 	FrontPartOfBCFile       = "FrontPartOfBCFile"
 	BackPartOfBCFile        = "BackPartOfBCFile"
-	CmdTestData             = "CmdTestData"
 )
 
 type GenerateFunction func() error
 
-func (p *ChainMakerPrepare) Generate() error {
+func (p *ChainMakerPrepare) Generate() (err error) {
+	if p.Runtime != nil {
+		return fmt.Errorf("ChainMaker preparation already attempted; create a new preparation for a new run")
+	}
+	if p.nodeCount < 1 || len(p.ipv4Addresses) != p.nodeCount {
+		return fmt.Errorf("invalid ChainMaker node/address count")
+	}
+	if p.selectedConsensusType != 1 && p.selectedConsensusType != 4 {
+		return fmt.Errorf("unsupported ChainMaker consensus type")
+	}
+	if p.selectedConsensusType == 1 {
+		if err := configs.TopConfiguration.StartTopologyParams.BlockChainParams.ChainMakerParams.ValidateTBFT(); err != nil {
+			return fmt.Errorf("invalid ChainMaker TBFT configuration: %w", err)
+		}
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("ChainMaker preparation panicked: %v", recovered)
+		}
+		if err != nil && p.Runtime != nil {
+			if recordErr := p.Runtime.Fail(err); recordErr != nil {
+				err = fmt.Errorf("%w; record failed run: %v", err, recordErr)
+			}
+		}
+	}()
 	generateSteps := []map[string]GenerateFunction{
 		{InitializePathMap: p.InitializePathMapping},
 		{GenerateCertFiles: p.GenerateCertsFiles},
@@ -62,45 +85,51 @@ func (p *ChainMakerPrepare) Generate() error {
 		{GenerateBcYml: p.GenerateBcYml},
 		{ModifyBcYml: p.ModifyBcYml},
 		{GenerateChainMakerYml: p.GenerateChainMakerYml},
-		{CopyPrepareFiles: p.CopyPrepareFiles},
+		{GenerateSDKConfig: p.GenerateSDKConfig},
+		{ValidatePreparedFiles: p.ValidatePreparedFiles},
 	}
-	err := p.generatePrepareSteps(generateSteps)
+	err = p.generatePrepareSteps(generateSteps)
 	if err != nil {
 		return fmt.Errorf("generate prepare failed %w", err)
 	}
-	return nil
+	return p.Runtime.Ready(p.peerIdList)
 }
 
 func (p *ChainMakerPrepare) InitializePathMapping() error {
 	if _, ok := p.generateSteps[InitializePathMap]; ok {
-		chainmakerPrepareWorkLogger.Infof("already initialize path mapping")
+		chainmakerPrepareWorkLogger.Debugf("already initialize path mapping")
 		return nil
 	}
 
-	resources := configs.TopConfiguration.PathConfig.ResourcesPath
-	chainMakerConfig := configs.TopConfiguration.StartTopologyParams.BlockChainParams.ChainMakerParams
-	chainMakerBuildPath := chainMakerConfig.ChainMakerBuild
-	templatesFilePath := configs.TopConfiguration.PathConfig.TemplatesFilePath
-	chainMakerGoProjectPath := configs.TopConfiguration.PathConfig.ChainmakerGoProjectPath
-	chainMakerCryptoGenProjectPath := configs.TopConfiguration.PathConfig.ChainmakerCryptoGenProjectPath
-	p.pathMapping[Resources] = configs.TopConfiguration.PathConfig.ResourcesPath
-	p.pathMapping[ChainMakerBuild] = chainMakerBuildPath
-	p.pathMapping[Templates] = templatesFilePath
-	p.pathMapping[BuildConfig] = filepath.Join(chainMakerBuildPath, "config")
-	p.pathMapping[BuildCryptoConfig] = filepath.Join(chainMakerBuildPath, "crypto-config")
-	p.pathMapping[TestData] = filepath.Join(chainMakerGoProjectPath, "tools/cmc/testdata")
-	p.pathMapping[MultiNode] = filepath.Join(chainMakerGoProjectPath, "scripts/docker/multi_node")
-	p.pathMapping[ChainMakerCryptoGenBin] = filepath.Join(chainMakerCryptoGenProjectPath, "bin/chainmaker-cryptogen")
+	var err error
+	p.Runtime, err = chainmaker_runtime.New(configs.TopConfiguration.PathConfig.ConfigGeneratePath, p.nodeCount, p.selectedConsensusType)
+	if err != nil {
+		return err
+	}
+	chainmakerPrepareWorkLogger.Infof("ChainMaker run %s: %s", p.Runtime.ID, p.Runtime.Root)
+	if err = p.Runtime.InitializeDirectories(); err != nil {
+		return err
+	}
+	paths := configs.TopConfiguration.PathConfig
+	for key, source := range map[string]string{
+		Resources:              paths.ResourcesPath,
+		Templates:              paths.TemplatesFilePath,
+		ChainMakerCryptoGenBin: filepath.Join(paths.ChainmakerCryptoGenProjectPath, "bin", "chainmaker-cryptogen"),
+	} {
+		p.pathMapping[key], err = filepath.Abs(source)
+		if err != nil {
+			return err
+		}
+	}
+	p.pathMapping[BuildCryptoConfig] = p.Runtime.CryptoDir()
 	p.pathMapping[CryptoConfigOldFileName] = "crypto_config_template.yml"
-	p.pathMapping[CryptoConfigNewFileName] = "./crypto_config.yml"
+	p.pathMapping[CryptoConfigNewFileName] = filepath.Join(p.Runtime.GeneratedDir(), "crypto_config.yml")
 	p.pathMapping[PKCS11OldFileName] = "pkcs11_keys.yml"
-	p.pathMapping[PKCS11NewFileName] = "./pkcs11_keys.yml"
-	p.pathMapping[FrontPartOfBCFile] = filepath.Join(resources, "bc_template_part/front_part_of_bc_file.txt")
-	p.pathMapping[BackPartOfBCFile] = filepath.Join(resources, "bc_template_part/back_part_of_bc_file.txt")
-	p.pathMapping[CmdTestData] = filepath.Join("../cmd", "testdata/")
-	//p.pathMapping[CmcTestData] = filepath.Join(chainMakerGoProjectPath, "tools/cmc/testdata")
+	p.pathMapping[PKCS11NewFileName] = filepath.Join(p.Runtime.GeneratedDir(), "pkcs11_keys.yml")
+	p.pathMapping[FrontPartOfBCFile] = filepath.Join(p.pathMapping[Resources], "bc_template_part", "front_part_of_bc_file.txt")
+	p.pathMapping[BackPartOfBCFile] = filepath.Join(p.pathMapping[Resources], "bc_template_part", "back_part_of_bc_file.txt")
 
-	chainmakerPrepareWorkLogger.Infof("successfully initialize path mapping")
+	chainmakerPrepareWorkLogger.Debugf("successfully initialize path mapping")
 
 	p.generateSteps[InitializePathMap] = struct{}{}
 	return nil
@@ -108,7 +137,6 @@ func (p *ChainMakerPrepare) InitializePathMapping() error {
 
 // generateSteps 按步骤进行初始化
 func (p *ChainMakerPrepare) generatePrepareSteps(generateSteps []map[string]GenerateFunction) (err error) {
-	fmt.Println()
 	moduleNum := len(generateSteps)
 	for idx, initStep := range generateSteps {
 		for name, generateFunc := range initStep {
@@ -118,109 +146,83 @@ func (p *ChainMakerPrepare) generatePrepareSteps(generateSteps []map[string]Gene
 			chainmakerPrepareWorkLogger.Infof("Generate STEP (%d/%d) => init step [%s] success)", idx+1, moduleNum, name)
 		}
 	}
-	fmt.Println()
 	return
 }
 
 func (p *ChainMakerPrepare) GenerateCertsFiles() error {
-	if _, ok := p.generateSteps[GenerateCertFiles]; ok {
-		chainmakerPrepareWorkLogger.Errorf("already generate certs files")
-		return nil
+	replacements := map[string]string{"count: 4": fmt.Sprintf("count: %d", p.nodeCount)}
+	// cryptogen does not append a number when count == 1.
+	if p.nodeCount == 1 {
+		replacements["host_name: wx-org"] = "host_name: wx-org1"
 	}
-
-	cryptoGenBinPath := fmt.Sprintf(p.pathMapping[ChainMakerCryptoGenBin])
-
-	// 创建 build 文件夹
-	err := os.MkdirAll(p.pathMapping[ChainMakerBuild], os.ModePerm)
-	if err != nil {
-		return fmt.Errorf("failed to Mkdir: %w", err)
+	if err := fsutil.CopyAndReplaceTemplate(filepath.Join(p.pathMapping[Templates], p.pathMapping[CryptoConfigOldFileName]), p.pathMapping[CryptoConfigNewFileName], replacements); err != nil {
+		return err
 	}
-
-	// 进行加密文件的拷贝
-	_, err = fileutils.CopyFile(fmt.Sprintf("%s/%s", p.pathMapping[Templates],
-		p.pathMapping[CryptoConfigOldFileName]), p.pathMapping[CryptoConfigNewFileName])
-	if err != nil {
-		return fmt.Errorf("failed to copy crypto configuration file: %w", err)
+	if _, err := fileutils.CopyFile(filepath.Join(p.pathMapping[Templates], p.pathMapping[PKCS11OldFileName]), p.pathMapping[PKCS11NewFileName]); err != nil {
+		return err
 	}
-
-	// 进行 count: 4 的替换
-	err = file.CopyAndReplaceTemplate(p.pathMapping[CryptoConfigNewFileName], p.pathMapping[CryptoConfigNewFileName], map[string]string{
-		"count: 4": fmt.Sprintf("count: %d", p.nodeCount),
-	})
-	if err != nil {
-		return fmt.Errorf("failed to copy and replace crypto config.yml %w", err)
+	cmd := exec.Command(p.pathMapping[ChainMakerCryptoGenBin], "generate", "-c", p.pathMapping[CryptoConfigNewFileName], "-p", p.pathMapping[PKCS11NewFileName], "-o", p.Runtime.CryptoDir())
+	cmd.Dir = p.Runtime.GeneratedDir()
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("generate certificates for run %s: %w", p.Runtime.ID, err)
 	}
-
-	// 进行 pkcs11_keys 文件的拷贝
-	_, err = fileutils.CopyFile(fmt.Sprintf("%s/%s", p.pathMapping[Templates], p.pathMapping[PKCS11OldFileName]), p.pathMapping[PKCS11NewFileName])
-	if err != nil {
-		return fmt.Errorf("failed to copy and replace pkcs11 config.yml: %w", err)
-	}
-
-	// Generate crypto materials
-	cmd := exec.Command(cryptoGenBinPath, "generate", "-c", p.pathMapping[CryptoConfigNewFileName], "-p", p.pathMapping[PKCS11OldFileName])
-	err = cmd.Run()
-	if err != nil {
-		return fmt.Errorf("failed to generate certificates: %w", err)
-	}
-	chainmakerPrepareWorkLogger.Infof("Certificates generated successfully.")
-
-	// 将创建完成的 crypto-config 放入
-	copyCommand := exec.Command("cp", "-r", "./crypto-config", "./build/crypto-config")
-	err = copyCommand.Run()
-	if err != nil {
-		fmt.Printf("failed to copoy crypto-config: %v \n", err)
-		return fmt.Errorf("failed to copy crypto-config: %w", err)
-	}
-
-	// 1.根据节点数量创建相应的文件夹
-	// 2.将 crypto-config 之中的 wx-org{id}-chainmaker.org/ca/ca.crt 进行拷贝
 	for i := 1; i <= p.nodeCount; i++ {
+		configDir := p.nodeConfigDir(i)
 		for j := 1; j <= p.nodeCount; j++ {
-			configCertsDir := fmt.Sprintf("%s/node%d/certs/ca/wx-org%d.chainmaker.org/", p.pathMapping[BuildConfig], i, j)
-			configCertsName := path.Join(configCertsDir, "ca.crt")
-			cryptoCertsName := fmt.Sprintf("%s/wx-org%d.chainmaker.org/ca/ca.crt", p.pathMapping[BuildCryptoConfig], j)
-
-			// 进行文件夹的创建
-			err = os.MkdirAll(configCertsDir, os.ModePerm)
-			if err != nil {
-				return fmt.Errorf("failed to mkdir: %w", err)
+			org := fmt.Sprintf("wx-org%d.chainmaker.org", j)
+			caDir := filepath.Join(configDir, "certs", "ca", org)
+			if err := os.MkdirAll(caDir, 0700); err != nil {
+				return err
 			}
-
-			// 将文件拷贝到文件架之中
-			_, err = fileutils.CopyFile(cryptoCertsName, configCertsName)
-			if err != nil {
-				return fmt.Errorf("failed to copy and replace ca: %w", err)
+			if _, err := fileutils.CopyFile(filepath.Join(p.Runtime.CryptoDir(), org, "ca", "ca.crt"), filepath.Join(caDir, "ca.crt")); err != nil {
+				return err
+			}
+		}
+		for _, subdir := range []string{"node", "user"} {
+			source := filepath.Join(p.Runtime.CryptoDir(), fmt.Sprintf("wx-org%d.chainmaker.org", i), subdir)
+			if err := copyGeneratedTree(source, filepath.Join(configDir, "certs", subdir)); err != nil {
+				return err
 			}
 		}
 	}
-
-	// 3. 还需要进行 node 文件架和 user 文件夹的拷贝
-	for i := 1; i <= p.nodeCount; i++ {
-		cryptoConfigNodeDir := fmt.Sprintf("%s/wx-org%d.chainmaker.org/node", p.pathMapping[BuildCryptoConfig], i)
-		cryptoConfigUserDir := fmt.Sprintf("%s/wx-org%d.chainmaker.org/user", p.pathMapping[BuildCryptoConfig], i)
-		buildConfigNodeCertsDir := fmt.Sprintf("%s/node%d/certs", p.pathMapping[BuildConfig], i)
-
-		cmd = exec.Command("cp", "-r", cryptoConfigNodeDir, buildConfigNodeCertsDir)
-		err = cmd.Run()
-		if err != nil {
-			return fmt.Errorf("failed to copy and replace node: %w", err)
-		}
-		cmd = exec.Command("cp", "-r", cryptoConfigUserDir, buildConfigNodeCertsDir)
-		err = cmd.Run()
-		if err != nil {
-			return fmt.Errorf("failed to copy and replace node: %w", err)
-		}
-	}
-
 	p.generateSteps[GenerateCertFiles] = struct{}{}
 	return nil
+}
+
+// nodeConfigDir is used only by bounded generation loops (1..nodeCount).
+func (p *ChainMakerPrepare) nodeConfigDir(id int) string {
+	node, _ := p.Runtime.Node(id)
+	return node.Config
+}
+
+func copyGeneratedTree(source, target string) error {
+	return filepath.WalkDir(source, func(name string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(source, name)
+		if err != nil {
+			return err
+		}
+		destination := filepath.Join(target, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(destination, 0700)
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("unexpected certificate file type: %s", name)
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(destination, data, 0600)
+	})
 }
 
 // ResolvePeerIds 解析 peerId 列表
 func (p *ChainMakerPrepare) ResolvePeerIds() error {
 	if _, ok := p.generateSteps[ResolvePeerIds]; ok {
-		chainmakerPrepareWorkLogger.Infof("already resolve peer ids")
+		chainmakerPrepareWorkLogger.Debugf("already resolve peer ids")
 		return nil
 	}
 
@@ -229,12 +231,15 @@ func (p *ChainMakerPrepare) ResolvePeerIds() error {
 		if err != nil {
 			return fmt.Errorf("failed to resolve peer id: %w", err)
 		}
+		if _, exists := p.PeerIdToIndexMapping[peerId]; exists {
+			return fmt.Errorf("duplicate ChainMaker peer id %s", peerId)
+		}
 		p.peerIdList = append(p.peerIdList, peerId)
 		p.PeerIdToIndexMapping[peerId] = i - 1
 	}
 
-	chainmakerPrepareWorkLogger.Infof("successfully resolve peer ids")
-	p.generateSteps[GenerateCertFiles] = struct{}{}
+	chainmakerPrepareWorkLogger.Debugf("successfully resolve peer ids")
+	p.generateSteps[ResolvePeerIds] = struct{}{}
 	return nil
 }
 
@@ -245,10 +250,18 @@ func (p *ChainMakerPrepare) ResolvePeerId(nodeId int) (string, error) {
 		buildCryptoConfig, nodeId)
 	fileContent, err := os.Open(peerIdFilePath)
 	if err != nil {
-		return "", fmt.Errorf("resolve peer id failed")
+		return "", fmt.Errorf("open peer id file %s: %w", peerIdFilePath, err)
 	}
+	defer fileContent.Close()
 	peerIdBytes, err := io.ReadAll(fileContent)
-	return string(peerIdBytes), nil
+	if err != nil {
+		return "", fmt.Errorf("read peer id file %s: %w", peerIdFilePath, err)
+	}
+	peerID := strings.TrimSpace(string(peerIdBytes))
+	if peerID == "" {
+		return "", fmt.Errorf("empty peer id in %s", peerIdFilePath)
+	}
+	return peerID, nil
 }
 
 // GenerateLogYml 生成 log 配置文件
@@ -256,26 +269,26 @@ func (p *ChainMakerPrepare) GenerateLogYml() error {
 	logTemplateFilePath := filepath.Join(p.pathMapping[Templates], "log.tpl")
 	logLevel := configs.TopConfiguration.StartTopologyParams.BlockChainParams.ChainMakerParams.LogLevel
 	for i := 1; i <= p.nodeCount; i++ {
-		targetFilePath := fmt.Sprintf("%s/node%d/log.yml", p.pathMapping[BuildConfig], i)
-		err := file.CopyAndReplaceTemplate(logTemplateFilePath, targetFilePath, map[string]string{
+		targetFilePath := filepath.Join(p.nodeConfigDir(i), "log.yml")
+		err := fsutil.CopyAndReplaceTemplate(logTemplateFilePath, targetFilePath, map[string]string{
 			"{log_level}": logLevel,
 		})
 		if err != nil {
 			return fmt.Errorf("cannot generate log file %w", err)
 		}
 	}
-	chainmakerPrepareWorkLogger.Infof("successfully generate log yml")
+	chainmakerPrepareWorkLogger.Debugf("successfully generate log yml")
 	return nil
 }
 
 func (p *ChainMakerPrepare) GenerateBcTemplate() error {
 	if _, ok := p.generateSteps[GenerateBcTemplate]; ok {
-		chainmakerPrepareWorkLogger.Infof("already generate bc template")
+		chainmakerPrepareWorkLogger.Debugf("already generate bc template")
 		return nil
 	}
 
 	finalOutput := ""
-	resourcesPath := p.pathMapping[Resources]
+	resourcesPath := p.Runtime.GeneratedDir()
 	frontPartOfBcFile := p.pathMapping[FrontPartOfBCFile]
 	backPartOfBcFile := p.pathMapping[BackPartOfBCFile]
 
@@ -304,12 +317,24 @@ consensus:
 		consensusPartAndTrustRoots += fmt.Sprintf("      node_id:\n        - \"{org%d_peerid}\"\n", i)
 	}
 
-	consensusPartAndTrustRoots += `
-  # We can specify other consensus config here in key-value format.
+	if p.selectedConsensusType == 1 {
+		chainConfig := configs.TopConfiguration.StartTopologyParams.BlockChainParams.ChainMakerParams
+		consensusPartAndTrustRoots += fmt.Sprintf(`
   ext_config:
-    # - key: aa
-    #   value: chain01_ext11
+    - key: TBFT_blocks_per_proposer
+      value: "%d"
+    - key: TBFT_propose_optimal
+      value: "%t"
+    - key: TBFT_propose_timeout
+      value: "%ds"
+    - key: TBFT_propose_timeout_optimal
+      value: "%dms"
+`, chainConfig.BlocksPerProposer, chainConfig.ProposeOptimal, chainConfig.TimeoutPropose, chainConfig.TimeoutProposeOptimal)
+	} else {
+		consensusPartAndTrustRoots += "\n  ext_config: []\n"
+	}
 
+	consensusPartAndTrustRoots += `
 # Trust roots is used to specify the organizations' root certificates in permessionedWithCert mode.
 # When in permessionedWithKey mode or public mode, it represents the admin users.
 trust_roots:
@@ -342,7 +367,7 @@ trust_roots:
 		return fmt.Errorf("error writing bc config file: %w", err)
 	}
 
-	chainmakerPrepareWorkLogger.Infof("GenerateBcTemplate successfully!")
+	chainmakerPrepareWorkLogger.Debugf("GenerateBcTemplate successfully!")
 
 	p.generateSteps[GenerateBcTemplate] = struct{}{}
 	return nil
@@ -350,30 +375,25 @@ trust_roots:
 
 func (p *ChainMakerPrepare) GenerateBcYml() error {
 	if _, ok := p.generateSteps[GenerateBcYml]; ok {
-		chainmakerPrepareWorkLogger.Infof("already generate bc yml")
+		chainmakerPrepareWorkLogger.Debugf("already generate bc yml")
 		return nil
 	}
 
 	for i := 1; i <= p.nodeCount; i++ {
-		nodeChainConfigDir := fmt.Sprintf("%s/node%d/chainconfig", p.pathMapping[BuildConfig], i)
-		// 打印一下完整路径
-		// absNodeChainConfigDir, _ := filepath.Abs(nodeChainConfigDir)
-		// fmt.Printf("NodeChainConfigDir: %s\n", absNodeChainConfigDir)
+		nodeChainConfigDir := filepath.Join(p.nodeConfigDir(i), "chainconfig")
 		err := os.MkdirAll(nodeChainConfigDir, os.ModePerm)
 		if err != nil {
-			chainmakerPrepareWorkLogger.Error("cannot generate dir")
-			os.Exit(0)
+			return fmt.Errorf("generate chain config dir %s: %w", nodeChainConfigDir, err)
 		}
-		sourceFilePath := filepath.Join(p.pathMapping[Resources], fmt.Sprintf("bc_%d.yml", p.nodeCount))
+		sourceFilePath := filepath.Join(p.Runtime.GeneratedDir(), fmt.Sprintf("bc_%d.yml", p.nodeCount))
 		targetFilePath := fmt.Sprintf("%s/bc1.yml", nodeChainConfigDir)
 		_, err = fileutils.CopyFile(sourceFilePath, targetFilePath)
 		if err != nil {
-			chainmakerPrepareWorkLogger.Error("cannot copy file")
-			os.Exit(1)
+			return fmt.Errorf("copy bc config to %s: %w", targetFilePath, err)
 		}
 	}
 
-	chainmakerPrepareWorkLogger.Infof("GenerateBcYml successfully!")
+	chainmakerPrepareWorkLogger.Debugf("GenerateBcYml successfully!")
 
 	p.generateSteps[GenerateBcYml] = struct{}{}
 	return nil
@@ -381,7 +401,7 @@ func (p *ChainMakerPrepare) GenerateBcYml() error {
 
 func (p *ChainMakerPrepare) ModifyBcYml() error {
 	if _, ok := p.generateSteps[ModifyBcYml]; ok {
-		chainmakerPrepareWorkLogger.Infof("already modify bc yml")
+		chainmakerPrepareWorkLogger.Debugf("already modify bc yml")
 		return nil
 	}
 
@@ -399,25 +419,24 @@ func (p *ChainMakerPrepare) ModifyBcYml() error {
 	}
 
 	for i := 1; i <= p.nodeCount; i++ {
-		bcFilePath := fmt.Sprintf("%s/node%d/chainconfig/bc1.yml", p.pathMapping[BuildConfig], i)
+		bcFilePath := filepath.Join(p.nodeConfigDir(i), "chainconfig", "bc1.yml")
 
 		replaceMap["{org_path}"] = fmt.Sprintf("wx-org%d.chainmaker.org", i)
 
-		err := file.CopyAndReplaceTemplate(bcFilePath, bcFilePath, replaceMap)
+		err := fsutil.CopyAndReplaceTemplate(bcFilePath, bcFilePath, replaceMap)
 		if err != nil {
-			chainmakerPrepareWorkLogger.Errorf("cannot copy and replace file due to: %v", err)
-			os.Exit(1)
+			return fmt.Errorf("cannot copy and replace %s: %w", bcFilePath, err)
 		}
 	}
 
-	chainmakerPrepareWorkLogger.Infof("Modify BC yml successfully!")
+	chainmakerPrepareWorkLogger.Debugf("Modify BC yml successfully!")
 	p.generateSteps[ModifyBcYml] = struct{}{}
 	return nil
 }
 
 func (p *ChainMakerPrepare) GenerateChainMakerYml() error {
 	if _, ok := p.generateSteps[GenerateChainMakerYml]; ok {
-		chainmakerPrepareWorkLogger.Infof("already generate chainmaker yml")
+		chainmakerPrepareWorkLogger.Debugf("already generate chainmaker yml")
 		return nil
 	}
 
@@ -441,14 +460,14 @@ func (p *ChainMakerPrepare) GenerateChainMakerYml() error {
 	for i := 1; i <= p.nodeCount; i++ {
 		templatesFilePath := p.pathMapping[Templates]
 		chainMakerTemplateFilePath := filepath.Join(templatesFilePath, "chainmaker.tpl")
-		targetFilePath := fmt.Sprintf("./build/config/node%d/chainmaker.yml", i)
+		targetFilePath := filepath.Join(p.nodeConfigDir(i), "chainmaker.yml")
 
 		// 因为只有一个 chain 所以为 org_path1 和 bc1.yml
 		blockChainStr := "blockchain:\n" +
 			fmt.Sprintf("  - chainId: chain1\n") +
 			fmt.Sprintf("    genesis: ../config/%s/chainconfig/bc1.yml\n", fmt.Sprintf("wx-org%d.chainmaker.org", i))
 
-		err := file.CopyAndReplaceTemplate(chainMakerTemplateFilePath, targetFilePath, map[string]string{
+		err := fsutil.CopyAndReplaceTemplate(chainMakerTemplateFilePath, targetFilePath, map[string]string{
 			"{net_port}":                     fmt.Sprintf("%d", p2pStartPort+i-1),
 			"{rpc_port}":                     fmt.Sprintf("%d", rpcStartPort+i-1),
 			"{monitor_port}":                 fmt.Sprintf("%d", monitorPort+i-1),
@@ -476,49 +495,8 @@ func (p *ChainMakerPrepare) GenerateChainMakerYml() error {
 		}
 	}
 
-	chainmakerPrepareWorkLogger.Infof("GenerateChainMakerYml successfully!")
+	chainmakerPrepareWorkLogger.Debugf("GenerateChainMakerYml successfully!")
 
 	p.generateSteps[GenerateChainMakerYml] = struct{}{}
-	return nil
-}
-
-// CopyPrepareFiles 进行生成的文件的拷贝
-func (p *ChainMakerPrepare) CopyPrepareFiles() error {
-	if _, ok := p.generateSteps[CopyPrepareFiles]; ok {
-		chainmakerPrepareWorkLogger.Infof("already copy prepare files")
-		return nil
-	}
-
-	type SourceAndTarget struct {
-		Source string
-		Target string
-	}
-
-	copyList := []SourceAndTarget{{
-		Source: p.pathMapping[BuildCryptoConfig],
-		Target: p.pathMapping[TestData],
-	}, {
-		Source: p.pathMapping[BuildCryptoConfig],
-		Target: p.pathMapping[CmdTestData],
-	}, {
-		Source: p.pathMapping[BuildConfig],
-		Target: p.pathMapping[MultiNode],
-	}}
-
-	for _, sourceAndTarget := range copyList {
-		err := os.MkdirAll(sourceAndTarget.Target, os.ModePerm)
-		if err != nil {
-			fmt.Printf("error make dir")
-		}
-		cmd := exec.Command("cp", "-r", sourceAndTarget.Source, sourceAndTarget.Target)
-		err = cmd.Run()
-		if err != nil {
-			return fmt.Errorf("cp -r %s %s failed", sourceAndTarget.Source, sourceAndTarget.Target)
-		}
-	}
-
-	chainmakerPrepareWorkLogger.Infof("copy prepare files successfully!")
-
-	p.generateSteps[CopyPrepareFiles] = struct{}{}
 	return nil
 }

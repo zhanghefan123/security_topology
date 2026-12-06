@@ -1,19 +1,398 @@
-path_config:
-  resources_path: "../resources"
-  config_generate_path: "../simulation"
-  address_mapping_path: /configuration/address
-  real_time_position_dir: satellites_position
-  gotty_path: ./gotty
-  templates_file_path: ../resources/templates
-  chainmaker_go_project_path:  /home/zhf/Projects/emulator/chainmaker-go
-  chainmaker_crypto_gen_project_path: /home/zhf/Projects/emulator/chainmaker-go/tools/chainmaker-cryptogen
-  fisco_bcos_project_path:  /home/zhf/Projects/emulator/FISCO-BCOS
-  fisco_bcos_example_path: /home/zhf/Projects/emulator/FISCO-BCOS-EXAMPLE
-  fisco_bcos_console_path: /home/zhf/Projects/emulator/FISCO-CONSOLE
-  fabric_project_path: /home/zhf/Projects/emulator/fabric
-  fabric_samples_path: /home/zhf/Projects/emulator/fabric-samples
-  fabric_network_path: /home/zhf/Projects/emulator/fabric-samples/test-network
+# =============================================================================
+# 后端宿主机配置文件（security_topology 仿真平台）
+# =============================================================================
+# 这份文件是「卫星星座 + 区块链」仿真平台在后端宿主机上的统一配置：
+#   - 定义宿主机上各种项目 / 工具 / 资源的路径（paths）
+#   - 定义后端 HTTP 服务的监听地址（backend）
+#   - 定义仿真网络如何分配 IP、如何做路由（network）
+#   - 定义卫星星座（轨道、链路带宽、地面站等）的默认参数（constellation）
+#   - 定义每种节点角色对应的 Docker 镜像名（container_images）
+#   - 定义配套服务（etcd、网页终端、位置更新等）（services / applications）
+#   - 定义容器资源限制（container_resources）
+#   - 定义路径验证算法与安全路由实验的参数（path_validation）
+#   - 定义长安链 / Fabric / FISCO-BCOS 三类区块链的参数（blockchain）
+#
+# 命名约定：键名一律「小写下划线」；目录以 _dir 结尾，文件以 _file 结尾，
+# 端口分配的起始端口以 _base_port 结尾；已确认的单位直接写进字段名后缀，
+# 例如 _mbps（兆比特/秒）、_mib（兆字节）、_seconds（秒）、_ms（毫秒）。
+#
+# 重要：这份文件用 Go 的 mapstructure 标签读取键名；HTTP 接口的 JSON 字段名
+# 与之不同、保持兼容。两者不是同一套键名。CLI 里通过 execution_overrides
+# 覆盖后端参数时，用的是 HTTP 那套旧 JSON 键名（见 ../../configuration-naming-migration.md）。
+# 因此：本文件里改参数 = 改后端默认值；CLI 覆盖 = 临时实验覆盖，两者键名不一样。
+#
+# 更名对照表：../../configuration-naming-migration.md
 
-backend_service_config:
+
+# -----------------------------------------------------------------------------
+# paths —— 宿主机上的各种路径
+# 说明：相对路径都按「后端进程的工作目录」解析，而不是按本文件所在目录。
+# -----------------------------------------------------------------------------
+# Host logging; relative paths use the backend working directory.
+logging:
+  level: info
+  task_directory: ../logs/tasks
+  task_max_size_mb: 10
+  task_keep_files: 20
+  slow_request_ms: 2000
+
+paths:
+  # 资源根目录：拓扑文件、配置模板等资源的统一存放位置
+  resources_dir: "../resources"
+  # 保存和读取「拓扑描述文件」的目录。拓扑描述文件描述节点、链路如何连接。
+  topologies_dir: "../resources/topologies/"
+  # 为仿真中的节点生成配置文件的目录（生成后会被挂载进节点容器）
+  # ChainMaker artifacts: <generated_configs_dir>/chainmaker/runs/<run-id>/
+  generated_configs_dir: "../simulation"
+  # GoTTY 可执行文件的路径：GoTTY 让每个节点都能有一个网页终端（浏览器里操作节点）
+  gotty_executable: ./gotty
+  # 需要 LiR / 路径验证时自动加载；销毁完成后卸载本次加载的模块，不删除文件。
+  pvm_module_file: ../../path_validation_module/pvm.ko
+  # 配置模板目录：生成节点配置时使用的模板文件放在这里
+  templates_dir: ../resources/templates
+  # 长安链（ChainMaker-Go）项目根目录，用于编译 / 生成长安链节点
+  chainmaker_project_dir:  /home/zhf/Projects/emulator/chainmaker-go-new/chainmaker-go
+  # 长安链证书生成工具（chainmaker-cryptogen）目录，用于生成节点证书
+  chainmaker_cryptogen_dir: /home/zhf/Projects/emulator/chainmaker-go-new/chainmaker-go/tools/chainmaker-cryptogen
+  # FISCO-BCOS 项目根目录
+  fisco_bcos_project_dir:  /home/zhf/Projects/emulator/fisco-bcos
+  # FISCO-BCOS 拓扑运行目录，位于项目内的 examples/topology；填写后端宿主机上的绝对路径
+  fisco_bcos_example_dir: /home/zhf/Projects/emulator/fisco-bcos/examples/topology
+  # FISCO-BCOS 控制台（console）目录，用于向链发命令
+  fisco_bcos_console_dir: /home/zhf/Projects/emulator/FISCO-CONSOLE
+  # Hyperledger Fabric 项目根目录
+  fabric_project_dir: /home/zhf/Projects/emulator/fabric
+  # Fabric samples 位于 Fabric 项目目录内，保留独立 Git 仓库
+  fabric_samples_dir: /home/zhf/Projects/emulator/fabric/fabric-samples
+  # Fabric test-network 网络目录：用来起 Fabric 网络、建通道的入口
+  fabric_network_dir: /home/zhf/Projects/emulator/fabric/fabric-samples/test-network
+
+
+# -----------------------------------------------------------------------------
+# backend —— 后端 HTTP 服务
+# 前端页面（Web）和命令行（CLI）都通过这个 HTTP 服务调用后端。
+# -----------------------------------------------------------------------------
+backend:
+  # 后端 HTTP 服务监听的端口
   http_listen_port: 8080
-  local_network_address: 10.134.86.26
+  # 对外广播给前端 / CLI 的本机地址。启动时后端会自动探测本机地址并覆盖此值，
+  # 所以通常不需要手动改；只有当自动探测结果不对时才需要手动指定。
+  advertised_host_address: 10.134.86.26
+
+
+# -----------------------------------------------------------------------------
+# network —— 仿真网络的地址池与路由功能
+# FRR 是一套路由软件（跑 OSPF 等协议）；SRv6 是 IPv6 段路由技术，
+# 用来给数据包指定经过哪些中间节点（配合路径验证使用）。
+# -----------------------------------------------------------------------------
+network:
+  # IPv4 子网分配的地址池，CIDR 格式。仿真里的所有节点 IPv4 地址都从这个网段里切分。
+  ipv4_address_pool_cidr: 192.168.0.0/16
+  # IPv6 子网分配的地址池，CIDR 格式（注意要用引号包住，避免冒号被当成分隔符）。
+  ipv6_address_pool_cidr: '2001:db8:1234:5678::/112'
+  # 路径验证服务（Path Validation）监听的端口
+  path_validation_service_port: 9000
+  # 是否启用 FRR 路由软件（启用后节点内跑 OSPF / 路由协议）
+  frr_enabled: false
+  # IPv4 使用 ospfv2；普通 IPv6 对照组需 frr_enabled=true、ospf_version=ospfv3。
+  # OSPFv3 的稳定业务地址为 fd00:5ea:<类型>:<ID>::1，独立于 SRv6。
+  ospf_version: ospfv2
+  # 是否启用 SRv6 段路由
+  srv6_enabled: true
+  # static 保留原有静态路由；controller 根据星座链路变化计算 End.X 路径，不依赖 FRR。
+  # FRR 可以同时开启，普通 IPv6 与 SRv6 使用不同业务地址。
+  # 模式切换需重建星座。未配置时默认为 static。
+  # 普通拓扑的 Web/实验简化入口继承 controller 时使用 static；星座保留此配置。
+  # 实验请求显式覆盖为 controller 仍会被普通拓扑拒绝。
+  srv6_routing_mode: controller
+
+
+# -----------------------------------------------------------------------------
+# constellation —— 星座（卫星网络）执行默认值
+# 说明：轨道数量、卫星数量、地面站数量这些是在「启动请求」里动态提供的，
+# 这里只放仿真运行时的通用默认参数。
+# -----------------------------------------------------------------------------
+constellation:
+  # 开启星座 LiR：单位跳数选路、稳定 IPv4 端点、动态接口/路由快照。
+  lir_enabled: false
+  # 仿真开始时间，格式：年|月|日|时|分|秒，按后端本地时区解析。
+  # 这个时间用于计算卫星轨道位置等（星座运动是时间相关的）。
+  simulation_start_time: 2024|4|9|14|43|0
+  satellite:
+    # 统一卫星类型：0 = Satellite；旧值 13 兼容读取为 Satellite，不启用路径验证。
+    node_type: 0
+    # 卫星节点 P2P（点对点通信）端口分配的起始端口。多个节点依次递增占用。
+    p2p_base_port: 11300
+    # 卫星节点 RPC（远程调用）端口分配的起始端口
+    rpc_base_port: 12300
+  # 星间链路（卫星与卫星之间，ISL）的带宽，单位 Mbps（兆比特/秒）
+  inter_satellite_bandwidth_mbps: 10
+  # 星地链路（卫星与地面站之间，GSL）的带宽，单位 Mbps
+  ground_satellite_bandwidth_mbps: 10
+  # 每颗卫星最多能建立的星地链路（地面站连接）数量
+  max_ground_links_per_satellite: 1
+  # 地面站与卫星通信的最小仰角，单位：度。低于这个仰角时认为卫星不可见、不能连。
+  # Web 启动时以页面提交的值为准。
+  minimum_elevation_angle_deg: 5
+  # etcd 中保存「仿真时间步长」的键名。键名不随配置字段改名而变化。
+  etcd_time_step_key: /config/time_step
+  # etcd 中保存「最小仰角」的键名
+  etcd_minimum_elevation_angle_key: /config/minimum_elevation_angle
+  # 是否启用卫星位置更新（位置服务定时更新卫星坐标）
+  position_updates_enabled: true
+  # 跨轨链路极区切换；纬度单位为度，南北极对称。同轨链路不受影响。
+  # 进入后断链，两端都退出后恢复原邻星连接；两阈值之间保持原状态。
+  polar_isl:
+    enabled: true
+    enter_latitude_deg: 70
+    exit_latitude_deg: 65
+
+
+# -----------------------------------------------------------------------------
+# container_images —— Docker 镜像引用
+# 键 = 节点角色，值 = 该角色对应的镜像名或镜像标签。启动拓扑时按角色拉取对应镜像。
+# -----------------------------------------------------------------------------
+container_images:
+  consensus_satellite: consensus_satellite # 共识卫星节点（跑共识的卫星）
+  chainmaker_node: chainmaker        # 长安链节点
+  malicious_node: malicious_node     # 恶意节点（用于攻击实验）
+  etcd_service: quay.io/coreos/etcd:v3.5.21 # 直接使用官方镜像
+  position_service: realtime_position # 位置服务（实时卫星位置）
+  lir_node: lir_node                 # 固网 LiR 节点、路由器、卫星和地面站共用的 Python 镜像
+  fabric_peer: hyperledger/fabric-peer       # Fabric Peer 节点镜像
+  fabric_orderer: hyperledger/fabric-orderer # Fabric Orderer 节点镜像
+  fisco_bcos: 'fiscoorg/fiscobcos:v3.15.5'   # FISCO-BCOS 节点镜像（含版本标签）
+
+
+# -----------------------------------------------------------------------------
+# services —— 仿真配套服务
+# -----------------------------------------------------------------------------
+services:
+  # 仅限制节点的配置写入、创建、启动和查询；不影响链路操作的并发。
+  container_start:
+    concurrency: 8  # 可调整为 4、8、16；省略或为 0 时使用 8
+  # 固定拓扑清理独立限流；每个阶段的超时不受页面断开连接影响。
+  cleanup:
+    container_concurrency: 8
+    link_concurrency: 4
+    timeout_seconds: 300       # 单个清理阶段的总期限；0 使用默认 300
+  # 启动阶段的网络操作分别限流；省略或为 0 时使用 4，需按宿主机实测调节。
+  link_setup:
+    create_concurrency: 4      # 每个任务创建一对 veth
+    namespace_concurrency: 4   # 每个任务迁移并配置一个节点的接口
+    parameters_concurrency: 4  # 每个任务设置一条链路的带宽/延迟
+  etcd:
+    # etcd 客户端端口（其他组件读写 etcd 用这个端口）
+    client_port: 2379
+    # etcd 节点之间的对等通信端口（集群内成员互相同步用）
+    peer_port: 2380
+    # etcd 容器内数据目录（数据持久化位置）
+    data_dir: /opt/bitnami/etcd/data
+    # etcd 容器的名称
+    container_name: etcd_service
+    # 启动数据和运行时卫星数据共用的批量写入参数；0 表示使用默认值。
+    write_batch:
+      max_ops: 64          # 每个事务最多 64 条，允许 1～128
+      max_bytes: 524288    # 每批含编码开销的预算，允许 1024～1048576 字节
+      concurrency: 4      # 同时提交的批次数，允许 1～16
+    # etcd 数据前缀：不同类别的数据存到不同的键前缀下，避免互相覆盖。
+    # 路径值保持与位置服务兼容，不要随意改动。
+    key_prefixes:
+      satellites: /security_topology/satellites         # 卫星信息
+      ground_stations: /security_topology/gnds          # 地面站信息
+      inter_satellite_links: /security_topology/isls    # 星间链路信息
+      ground_satellite_links: /security_topology/gsls   # 星地链路信息
+  node_web_terminal:
+    # 节点网页终端端口的分配基数：第 1 个节点用 36666，后续节点依次 +1
+    base_port: 36666
+  position_updates:
+    # 位置服务每两次更新之间的实际等待时间，单位：秒
+    interval_seconds: 1
+    # 是否启用位置更新服务
+    enabled: true
+  link_updates:
+    # 是否开启「位置监听 + 星地链路更新」。注意：开启的不只是调整链路延迟，
+    # 而是会根据位置变化动态更新星地链路（谁连谁）。
+    enabled: true
+
+
+# -----------------------------------------------------------------------------
+# applications —— 节点容器内运行的应用
+# -----------------------------------------------------------------------------
+applications:
+  ipv6_server:
+    # 节点内 IPv6 服务监听的端口（用于测试 IPv6 通信 / 路径验证）
+    server_port: 8080
+
+
+# -----------------------------------------------------------------------------
+# container_resources —— 容器资源限制
+# 注意：现有 ChainMaker / Fabric 创建代码中的资源限额仍被注释掉了，
+# 所以这里的限制可能只对部分场景生效。
+# -----------------------------------------------------------------------------
+container_resources:
+  # 总开关：是否启用容器资源限制
+  enabled: false
+  # CPU 核数配额（每个容器最多用多少核）
+  cpu_limit_cores: 2
+  # 内存上限，单位 MiB。原始代码按数值 × 1024 × 1024 转换成字节。
+  memory_limit_mib: 2
+
+
+# -----------------------------------------------------------------------------
+# path_validation —— 路径验证算法及路由配置
+# LiR、SELIR、EPIC 是几种路径验证 / 安全路由协议的名称，这里保留原名。
+# 大致作用：让数据包在转发时验证自己确实经过了预设的路径（防止路径被篡改 / 绕行）。
+# -----------------------------------------------------------------------------
+path_validation:
+  basic:
+    # 传输类型枚举（选择用哪种传输 / 验证方式），具体取值见代码定义
+    transmission_type: 0
+    # Bloom Filter（布隆过滤器）的有效位数：布隆过滤器是一种节省空间的集合判断结构，
+    # 这里用一定长度的位数组来记录路径经过的节点。
+    bloom_filter_effective_bits: 407
+    # PVF（Path Validation Field，路径验证字段）的有效位数：记录路径验证信息的字段长度
+    path_validation_field_effective_bits: 407
+    # 哈希种子：用于哈希函数，保证不同仿真实例产生不同的哈希结果
+    hash_seed: 5
+    # 哈希函数的数量（布隆过滤器里用多少个哈希函数）
+    hash_function_count: 5
+    # 保留原 LiR 编码计数语义：-1 是哨兵值（表示「不限制/特殊含义」），保持不变
+    lir_encoding_count_per_operation: -1
+    # 路由表类型枚举（选择路由表的组织方式），具体取值见代码定义
+    routing_table_type: 2
+    # SELIR 协议的变体版本（选择 SELIR 的哪种实现）
+    selir_variant: 1
+    # EPIC 协议的变体版本（选择 EPIC 的哪种实现）
+    epic_variant: 1
+  multipath:
+    # 多路径路由类型枚举
+    routing_type: 2
+    # 多路径路由表文件（描述多条可选路径）
+    routing_table_file: multipath_2.txt
+    # 做路径验证时使用的拓扑名称
+    validation_topology_name: atlas_complex_topology
+  # SecPathMAB：安全路径多臂老虎机（Multi-Armed Bandit）实验参数
+  secure_path_bandit:
+    # 是否启用 SecPathMAB 实验
+    enabled: false
+    # 默认实验模式：0 regret，1 throughput；CLI 可通过启动请求覆盖。
+    experiment_type: 0
+    # 跳数和候选路径数量由实际拓扑推导，不再重复配置。
+    # 故障使用链路 forward_fault/reverse_fault 或实验动态调度参数。
+
+
+# -----------------------------------------------------------------------------
+# blockchain —— 区块链设置
+# common 放三种链共用的公共参数；chainmaker / fabric / fisco_bcos 放各自专属参数。
+# 未标单位的参数沿用对应链实现的原始定义（单位看各链源码）。
+# -----------------------------------------------------------------------------
+blockchain:
+  common:
+    # 要启用的区块链类型。代码里 ResolveBlockChainType 只认这几个字符串：
+    #   "长安链"      -> 长安链（ChainMaker）
+    #   "fabric"      -> Hyperledger Fabric
+    #   "fisco-bcos"  -> FISCO-BCOS
+    #   其他任何值（含空字符串 ""）-> 不启用区块链
+    blockchain_type: ''
+    # 共识算法类型（例如 PBFT / Raft 等），空字符串 = 使用默认
+    consensus_type: ''
+    # 共识线程数量（并发处理共识的线程数）
+    consensus_thread_count: 20
+    # DDoS 告警阈值：保留原语义和数值尺度（超过该值触发告警）
+    ddos_warning_threshold: 7
+  chainmaker:
+    # 长安链 P2P 端口分配的起始端口
+    p2p_base_port: 11301
+    # 长安链 RPC 端口分配的起始端口
+    rpc_base_port: 12301
+    # 日志级别：INFO / DEBUG / WARN / ERROR 等
+    log_level: INFO
+    # Go 语言虚拟机（VM）运行时端口
+    vm_go_runtime_port: 32351
+    # Go 语言虚拟机（VM）引擎端口
+    vm_go_engine_port: 22351
+    # 长安链是否启用防御机制
+    defence_enabled: false
+    # DDoS 检查的间隔，单位：毫秒（每多久检查一次是否遭 DDoS）
+    ddos_check_interval_ms: 500
+    # TBFT 正常提议者轮换的高度间隔，正整数；写入链配置，需重建链生效。超时换轮仍可换人。
+    blocks_per_proposer: 1
+    # TBFT 链配置：基础提案超时，单位秒（生成链配置时写为 "10s"）
+    TBFT_propose_timeout: 10
+    # TBFT 链配置：优化提案超时，单位毫秒（生成链配置时写为 "100ms"）
+    TBFT_propose_timeout_optimal: 100
+    # TBFT 链配置：启用提案优化；仅对重新创建的 TBFT 拓扑生效
+    TBFT_propose_optimal: true
+    # 长安链编译输出目录
+    # Deprecated compatibility field; ChainMaker output is isolated under generated_configs_dir.
+    build_dir: ./build
+    # 是否启用「同步重发」（区块/交易同步失败时重发）
+    sync_resend_enabled: true
+    # 节点心跳 / 定时 tick 的间隔，单位：毫秒
+    tick_interval_ms: 10
+    # 每个节点每次批量打包的交易数
+    per_node_batch_size: 1
+    # 对应 BLOCK_REQ_TIMEOUT（区块请求超时），保留原生单位
+    block_request_timeout: 1
+    # 出块间隔，单位：毫秒（每隔多久产出一个区块）
+    block_interval_ms: 100
+    # 每个区块能容纳的交易数量上限
+    block_transaction_capacity: 100
+    # 是否启用黑名单（把恶意节点拉黑）
+    blacklist_enabled: false
+  fabric:
+    # 以下一组是 Fabric 各服务的端口分配起始端口：
+    orderer_listen_base_port: 7050          # Orderer 通用监听端口
+    orderer_admin_base_port: 8050           # Orderer 管理端口
+    orderer_operations_base_port: 9050      # Orderer 运维（operations）端口
+    orderer_base_port: 7050                 # Orderer 端口
+    peer_listen_base_port: 5050             # Peer 监听端口
+    peer_chaincode_base_port: 5550          # Peer 链码（chaincode）端口
+    peer_operations_base_port: 6050         # Peer 运维端口
+    orderer_profiling_base_port: 14300      # Orderer 性能分析（pprof）端口
+    peer_profiling_base_port: 15300         # Peer 性能分析端口
+    # 是否启用性能分析（pprof，用于调优时采样 CPU / 内存）
+    profiling_enabled: false
+    # Fabric 定制开关 ENABLE_ROUTINE，具体行为由所用镜像实现
+    routine_enabled: true
+    # 是否启用高级消息处理器
+    advanced_message_handler_enabled: true
+    # 是否启用 leader 主动退位（leader step down）
+    leader_step_down_enabled: false
+    # Fabric 共识类型枚举
+    consensus_type: 1
+    # 日志级别
+    log_level: WARN
+    # 是否启用广播防御（broadcast defence）
+    broadcast_defence_enabled: false
+    # 是否立即移除被攻击的节点
+    remove_attacked_node_immediately: false
+    # Fabric 定制开关 SPEED_CHECK（速度检查）
+    speed_check_enabled: false
+    # 转发超时（保留原生单位）
+    forward_timeout: 5
+    # 投诉（complaint）超时（保留原生单位）
+    complaint_timeout: 5
+    # 出块间隔，单位：毫秒
+    block_interval_ms: 100
+    # 封块（seal）等待时间，单位：毫秒
+    seal_wait_ms: 50
+    # Fabric 定制开关 WITH_DELAY（是否加人为延迟）
+    delay_enabled: true
+    # 单次请求批处理的最大字节数
+    request_batch_max_bytes: 100
+    # 单次请求批处理的最大条数
+    request_batch_max_count: 100
+  fisco_bcos:
+    # 以下参数写入官方配置文件；不再通过环境变量修改共识/同步实现。
+    p2p_base_port: 30300
+    rpc_base_port: 20200
+    # config.genesis [consensus]：每个 leader 的出块周期及每块交易上限。
+    leader_period: 1
+    block_transaction_count_limit: 100
+    # config.ini [consensus]：检查点超时（毫秒，至少 3000），不是旧版自定义共识超时。
+    checkpoint_timeout: 5000
+    pipeline_size: 50
+    minimum_seal_time: 100
+    log_level: error

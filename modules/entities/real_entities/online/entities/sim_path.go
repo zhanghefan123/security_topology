@@ -2,65 +2,57 @@ package entities
 
 import (
 	"fmt"
-	"math"
 	"math/rand"
+	"strings"
 	"zhanghefan123/security_topology/modules/entities/real_entities/online/types"
 )
 
 type SimPath struct {
-	PathId                  int                                 // 路径的唯一 id
-	NodeList                []*SimAbstractNode                  // 可以是两种不同的 router
-	PvRouters               []*SimPathValidationRouter          // 这条路径上所有的 pv router
-	PvRoutersMapping        map[string]*SimPathValidationRouter // 这条路径上所有的 pv router 的 mapping
-	DirectedAbsLinks        []*SimDirectedAbsLink               // 这条路径上所有的 directed pv link
-	DirectedAbsLinksMapping map[string]*SimDirectedAbsLink      // 从 description 到 directed pv link 的 mapping
-	NodeNameToIndexMapping  map[string]int                      // 从节点的名称到对应索引
-	Weights                 []float64                           // 这条路径的历史权重
-	ExploreProbabilities    []float64                           // 根据 weight 算出来的当前应该选的路径的概率
-	Gains                   []float64                           // 这条路径的增益，增益是根据这条路径上所有 directed pv link 的 gain 算出来的
-	Score                   float64                             // 用来进行排序的
-	Description             string                              // 对这条路径的唯一描述
-	AverageCorruptRatio     float64
-	AverageDropRatio        float64
+	PathId                 int                                 // 路径的唯一 id
+	NodeList               []*SimAbstractNode                  // 可以是两种不同的 router
+	PvRouters              []*SimPathValidationRouter          // 这条路径上所有的 pv router
+	PvRoutersMapping       map[string]*SimPathValidationRouter // 这条路径上所有的 pv router 的 mapping
+	Edges                  []*SimEdge                          // 这条路径上所有的 directed pv link
+	EdgeMapping            map[string]*SimEdge                 // 从 description 到 directed pv link 的 mapping
+	NodeNameToIndexMapping map[string]int                      // 从节点的名称到对应索引
+	Weights                []float64                           // 这条路径的历史权重
+	ExploreProbabilities   []float64                           // 根据 weight 算出来的当前应该选的路径的概率
+	Gains                  []float64                           // 这条路径的增益，增益是根据这条路径上所有 directed pv link 的 gain 算出来的
+	Score                  float64                             // 用来进行排序的
+	Description            string                              // 对这条路径的唯一描述
+	AverageCorruptRatio    float64
+	AverageDropRatio       float64
 }
 
 func NewSimPath() *SimPath {
 	return &SimPath{
-		NodeList:                make([]*SimAbstractNode, 0),
-		PvRouters:               make([]*SimPathValidationRouter, 0),
-		PvRoutersMapping:        make(map[string]*SimPathValidationRouter),
-		DirectedAbsLinks:        make([]*SimDirectedAbsLink, 0),
-		DirectedAbsLinksMapping: make(map[string]*SimDirectedAbsLink),
-		NodeNameToIndexMapping:  make(map[string]int),
-		Weights:                 make([]float64, 0),
-		ExploreProbabilities:    make([]float64, 0),
-		Gains:                   make([]float64, 0),
-		AverageCorruptRatio:     0,
-		AverageDropRatio:        0,
+		NodeList:               make([]*SimAbstractNode, 0),
+		PvRouters:              make([]*SimPathValidationRouter, 0),
+		PvRoutersMapping:       make(map[string]*SimPathValidationRouter),
+		Edges:                  make([]*SimEdge, 0),
+		EdgeMapping:            make(map[string]*SimEdge),
+		NodeNameToIndexMapping: make(map[string]int),
+		Weights:                make([]float64, 0),
+		ExploreProbabilities:   make([]float64, 0),
+		Gains:                  make([]float64, 0),
+		AverageCorruptRatio:    0,
+		AverageDropRatio:       0,
 	}
 }
 
 func (simPath *SimPath) GetPathDescription() (string, error) {
-	if len(simPath.NodeList) == 0 {
-		return "", fmt.Errorf("get path description failed due to empty node list")
+	if len(simPath.Edges) == 0 {
+		return "", fmt.Errorf("empty edge path")
 	}
-	finalString := ""
-	for index, node := range simPath.NodeList {
-		simNodeName, err := node.GetSimNodeName()
-		if err != nil {
-			return "", fmt.Errorf("get path description failed due to: %v", err)
-		}
-		if index != (len(simPath.NodeList) - 1) {
-			finalString += fmt.Sprintf("%s,", simNodeName)
-		} else {
-			finalString += simNodeName
-		}
+	ids := make([]string, 0, len(simPath.Edges))
+	for _, edge := range simPath.Edges {
+		ids = append(ids, edge.Description)
 	}
-	return finalString, nil
+	return strings.Join(ids, ","), nil
 }
 
-func (simPath *SimPath) GetDirectedAbsLinks() ([]*SimDirectedAbsLink, map[string]*SimDirectedAbsLink) {
-	return simPath.DirectedAbsLinks, simPath.DirectedAbsLinksMapping
+func (simPath *SimPath) GetEdges() ([]*SimEdge, map[string]*SimEdge) {
+	return simPath.Edges, simPath.EdgeMapping
 }
 
 func (simPath *SimPath) GetPvRouters() ([]*SimPathValidationRouter, map[string]*SimPathValidationRouter) {
@@ -72,12 +64,12 @@ func (simPath *SimPath) CalculateGain(epoch int, mode types.GainCalculationMode)
 	// 问题1: 这里应该到底怎么进行增益的计算
 	var pathGain = 0.0
 	if mode == types.GainCalculationMode_SumEdgeGains {
-		for _, directedPvLink := range simPath.DirectedAbsLinks {
+		for _, directedPvLink := range simPath.Edges {
 			pathGain = pathGain + directedPvLink.RectifiedGains[epoch]
 		}
 		return pathGain
 	} else {
-		for _, directedPvLink := range simPath.DirectedAbsLinks {
+		for _, directedPvLink := range simPath.Edges {
 			pathGain = pathGain + directedPvLink.RectifiedGains[epoch]
 		}
 		for _, pvRouter := range simPath.PvRouters {
@@ -87,105 +79,21 @@ func (simPath *SimPath) CalculateGain(epoch int, mode types.GainCalculationMode)
 	}
 }
 
-// FindNextPvRouterOrEndHost 从 start index 开始找到第一个 (pv router 或者 end host) 以及它的 index,并且在这个 pv router 之前只能有一个 normal router，如果有超过一个 normal router 就返回 error
-func FindNextPvRouterOrEndHost(simPath *SimPath, startIndex int) (*SimAbstractNode, int, *SimAbstractNode, error) {
-	var normalRouter *SimAbstractNode
-	numberOfNormalRouters := 0
-	for index := startIndex + 1; index < len(simPath.NodeList); index++ {
-		if simPath.NodeList[index].Type == types.SimNetworkNodeType_NormalRouter {
-			normalRouter = simPath.NodeList[index]
-			numberOfNormalRouters++
-			if numberOfNormalRouters > 1 {
-				return nil, -1, nil, fmt.Errorf("too many normal routers within pvlink")
-			}
-		}
-		if (simPath.NodeList[index].Type == types.SimNetworkNodeType_PathValidationRouter) || (simPath.NodeList[index].Type == types.SimNetworkNodeType_EndHost) {
-			return simPath.NodeList[index], index, normalRouter, nil
-		}
-	}
-	return nil, -1, nil, nil
-}
-
-// UpdateInfo FillDirectedPvLinksMapping and DirectedAbsLinks
-func (simPath *SimPath) UpdateInfo(nameToPvLinkMapping map[string]*SimDirectedAbsLink) error {
-	directedPvLinks := make([]*SimDirectedAbsLink, 0)
-	directedPvLinksMapping := make(map[string]*SimDirectedAbsLink)
-
-	startIndex := 0
-	currentNodeIndex := 0
-	var sourceNode, targetNode, intermediateNode *SimAbstractNode
-	var sourceNodeName, intermediateNodeName, targetNodeName string
-	var err error
-	for {
-		sourceNode = simPath.NodeList[startIndex]
-		targetNode, startIndex, intermediateNode, err = FindNextPvRouterOrEndHost(simPath, startIndex)
-		if err != nil {
-			return fmt.Errorf("get directed pv links failed due to: %v", err)
-		}
-		if targetNode == nil {
-			break
-		} else {
-			sourceNodeName, err = sourceNode.GetSimNodeName()
-			if err != nil {
-				return fmt.Errorf("get directed pv links failed due to: %v", err)
-			}
-			intermediateNodeName, err = intermediateNode.GetSimNodeName()
-			if err != nil {
-				return fmt.Errorf("get directed pv links failed due to: %v", err)
-			}
-			targetNodeName, err = targetNode.GetSimNodeName()
-			if err != nil {
-				return fmt.Errorf("get directed pv links failed due to: %v", err)
-			}
-			// get description of the directed pv link
-			pvLinkDescription := fmt.Sprintf("%s,%s,%s", sourceNodeName, intermediateNodeName, targetNodeName)
-			// record mapping
-			simPath.NodeNameToIndexMapping[targetNodeName] = currentNodeIndex
-			currentNodeIndex++
-			// get pv link from mapping
-			directedPvLink := nameToPvLinkMapping[pvLinkDescription]
-			// update pv router list
-			if targetNode.Type == types.SimNetworkNodeType_PathValidationRouter {
-				pvRouter, ok := targetNode.ActualNode.(*SimPathValidationRouter)
-				if !ok {
-					return fmt.Errorf("target node is not a path validation router")
-				}
-				simPath.PvRouters = append(simPath.PvRouters, pvRouter)
-				simPath.PvRoutersMapping[pvRouter.NodeName] = pvRouter
-			}
-			// update pv link list
-			directedPvLinks = append(directedPvLinks, directedPvLink)
-			if _, ok := directedPvLinksMapping[pvLinkDescription]; !ok {
-				directedPvLinksMapping[pvLinkDescription] = directedPvLink
-			} else {
-				return fmt.Errorf("get directed pv links failed due to duplicate directed pv link description: %s", pvLinkDescription)
-			}
-		}
-	}
-	simPath.DirectedAbsLinks = directedPvLinks
-	simPath.DirectedAbsLinksMapping = directedPvLinksMapping
-	return nil
-}
-
-// CalculateScore 计算链路的得分 (换掉一条后面的链路更不重要，得分越高的链路, 越靠前)
+// 路径直接持有边，不再从中间节点推导验证段。
 func (simPath *SimPath) CalculateScore() {
-	score := 0.0
-	//destinationIndex := simPath.NodeList[len(simPath.NodeList)-1].ActualNode.(*SimPathValidationRouter).Index
-	for index, directedPvLink := range simPath.DirectedAbsLinks {
-		intermediateNode, ok := directedPvLink.Intermediate.ActualNode.(*SimNormalRouter)
-		if ok {
-			score += math.Pow((intermediateNode.StartCorruptRatio+intermediateNode.EndCorruptRatio)/2, float64(index+1))
-		}
-		// 越靠后面的链路的优先级越高
+	simPath.Score = 0
+	for _, edge := range simPath.Edges {
+		simPath.Score += edge.LossProbability()
 	}
-	//fmt.Printf("path desc: %s, score: %f\n", simPath.Description, score)
-	simPath.Score = score
 }
 
 func (simPath *SimPath) GenerateSampleSequence(batchSize int, simlulationStrategy types.SimStrategy) ([]int, error) {
 	sequence := make([]int, batchSize)
 	if simlulationStrategy == types.SimStrategy_PerBatchBloomFilter {
 		numRouters := len(simPath.PvRouters)
+		if numRouters == 0 {
+			return nil, fmt.Errorf("BloomFilter sampling requires an intermediate validation router")
+		}
 		// 1. 确定性分配：确保每个 Router 分配到的次数尽可能相等
 		for i := 0; i < batchSize; i++ {
 			sequence[i] = i % numRouters

@@ -2,10 +2,13 @@ package topology
 
 import (
 	"fmt"
-	"github.com/c-robinson/iplib/v2"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+
+	"github.com/c-robinson/iplib/v2"
+
 	"zhanghefan123/security_topology/api/linux_tc_api"
 	"zhanghefan123/security_topology/api/route"
 	"zhanghefan123/security_topology/configs"
@@ -15,25 +18,14 @@ import (
 	"zhanghefan123/security_topology/modules/entities/abstract_entities/intf"
 	"zhanghefan123/security_topology/modules/entities/abstract_entities/link"
 	"zhanghefan123/security_topology/modules/entities/abstract_entities/node"
-	"zhanghefan123/security_topology/modules/entities/real_entities/atlas/entities"
-	"zhanghefan123/security_topology/modules/entities/real_entities/atlas/generate"
 	"zhanghefan123/security_topology/modules/entities/real_entities/nodes"
 	"zhanghefan123/security_topology/modules/entities/real_entities/normal_node"
 	"zhanghefan123/security_topology/modules/entities/types"
-	"zhanghefan123/security_topology/services/http_server/params/node_and_link"
-	"zhanghefan123/security_topology/utils/dir"
-	"zhanghefan123/security_topology/utils/extract"
-	"zhanghefan123/security_topology/utils/file"
-	"zhanghefan123/security_topology/utils/judge"
+	"zhanghefan123/security_topology/modules/lifecycle/steps"
+	topologyparams "zhanghefan123/security_topology/services/http_server/params/topology"
+	fsutil "zhanghefan123/security_topology/utils/fs"
 	"zhanghefan123/security_topology/utils/network"
 )
-
-type InitFunction func() error
-
-type InitModule struct {
-	init         bool
-	initFunction InitFunction
-}
 
 const (
 	GenerateChainMakerConfig                            = "GenerateChainMakerConfig"                            // 生成长安链配置
@@ -47,7 +39,6 @@ const (
 	GeneratePortMapping                                 = "GeneratePortMapping"                                 // 生成容器名 -> 端口的映射
 	CalculateAndWriteSegmentRoutes                      = "CalculateAndWriteSegmentRoutes"                      // 生成 srv6 路由文件
 	CalculateAndWriteLiRRoutes                          = "CalculateAndWriteLiRRoutes"                          // 生成 path_validation 路由文件
-	GenerateIfnameToLinkIdentifierMapping               = "GenerateIfnameToLinkIdentifierMapping"               // 生成从接口名称到 link identifier 的映射文件
 	GenerateFabricNodeIDtoAddressMapping                = "GenerateFabricNodeIDtoAddressMapping"                // 生成从 fabric 节点 id 到对应的 ip 地址的映射文件
 	GenerateChainMakerIDtoNameMapping                   = "GenerateChainMakerIDtoNameMapping"                   // 生成从 id 到 name 的映射
 	GenerateAtlasSegmentsAndOutputLinkIdentifiers       = "GenerateAtlasSegmentsAndOutputLinkIdentifiers"       // 生成 atlas 多路径的分段
@@ -56,88 +47,61 @@ const (
 
 // Init 进行初始化
 func (t *Topology) Init() error {
+	if configs.TopConfiguration.StartTopologyParams.NetworkConfig.UsesControllerSRv6() {
+		return fmt.Errorf("srv6_routing_mode=controller is currently supported by constellations; use static for a regular topology")
+	}
 
 	// 1. GenerateNodes 需要单独执行是因为其会更新 t.ChainMakerEnabled / t.FabricEnabled / t.FiscoBcosEnabled
 	err := t.GenerateNodes()
 	if err != nil {
-		return fmt.Errorf("generate nodes failed")
+		return fmt.Errorf("generate nodes failed: %w", err)
 	}
 
 	var enableUnicast = false
 	var enableAtlas = false
 	var enableMultipathSelir = false
+	onDemand := t.TopologyStartParams.NetworkConfig.Protocols != nil && t.TopologyStartParams.NetworkConfig.Protocols.MultipathOnDemand
 	if configs.TopConfiguration.StartTopologyParams.PathValidationParams.BasicConfig.TransmissionType == (int)(types.TransmissionType_MULTIPATH) {
 		if configs.TopConfiguration.StartTopologyParams.PathValidationParams.MultipathConfig.MultipathRoutingType == (int)(types.MultipathRoutingType_Atlas) {
 			enableAtlas = true
 		} else if configs.TopConfiguration.StartTopologyParams.PathValidationParams.MultipathConfig.MultipathRoutingType == (int)(types.MultipathRoutingType_MultipathSelir) {
 			enableMultipathSelir = true
 		} else {
-			fmt.Printf("unsupported specific multipath protocol\n")
+			topologyLogger.Warn("unsupported specific multipath protocol")
 		}
 	} else {
 		enableUnicast = true
 	}
 
-	initSteps := []map[string]InitModule{
-		{GenerateSubnets: InitModule{true, t.GenerateSubnets}},
-		{GenerateLinks: InitModule{true, t.GenerateLinks}},
-		{GenerateFrrConfigurationFiles: InitModule{true, t.GenerateFrrConfigurationFiles}},
-		{GenerateChainMakerConfig: InitModule{t.ChainMakerEnabled, t.GenerateChainMakerConfig}},
-		{GenerateFabricConfig: InitModule{t.FabricEnabled, t.GenerateFabricConfig}},
-		{GenerateFabricNodeIDtoAddressMapping: InitModule{t.FabricEnabled, t.GenerateFabricNodeIDtoAddressMapping}},
-		{GenerateFiscoBcosConfig: InitModule{t.FiscoBcosEnabled, t.GenerateFiscoBcosConfig}},
-		{GenerateAddressMapping: InitModule{true, t.GenerateAddressMapping}},
-		{GeneratePortMapping: InitModule{true, t.GeneratePortMapping}},
-		{CalculateAndWriteSegmentRoutes: InitModule{true, t.CalculateAndWriteSegmentRoutes}},
-		{GenerateIfnameToLinkIdentifierMapping: InitModule{true, t.GenerateIfnameToLinkIdentifierMapping}},
-		{GenerateChainMakerIDtoNameMapping: InitModule{t.ChainMakerEnabled, t.GenerateChainMakerIDtoNameMapping}},
-		{CalculateAndWriteLiRRoutes: InitModule{enableUnicast, t.CalculateAndWriteLiRRoutes}},
-		{GenerateAtlasSegmentsAndOutputLinkIdentifiers: InitModule{enableAtlas, t.GenerateAtlasSegmentsAndOutputLinkIdentifiers}},
-		{GenerateMultipathSelirPathsAndOutputLinkIdentifiers: InitModule{enableMultipathSelir, t.GenerateMultipathSelirPathsAndOutputLinkIdentifiers}},
+	initSteps := []steps.Step{
+		{Name: GenerateSubnets, Enabled: true, Run: t.GenerateSubnets},
+		{Name: GenerateLinks, Enabled: true, Run: t.GenerateLinks},
+		{Name: GenerateFrrConfigurationFiles, Enabled: true, Run: t.GenerateFrrConfigurationFiles},
+		{Name: GenerateChainMakerConfig, Enabled: t.ChainMakerEnabled, Run: t.GenerateChainMakerConfig},
+		{Name: GenerateFabricConfig, Enabled: t.FabricEnabled, Run: t.GenerateFabricConfig},
+		{Name: GenerateFabricNodeIDtoAddressMapping, Enabled: t.FabricEnabled, Run: t.GenerateFabricNodeIDtoAddressMapping},
+		{Name: GenerateFiscoBcosConfig, Enabled: t.FiscoBcosEnabled, Run: t.GenerateFiscoBcosConfig},
+		{Name: GenerateAddressMapping, Enabled: true, Run: t.GenerateAddressMapping},
+		{Name: GeneratePortMapping, Enabled: true, Run: t.GeneratePortMapping},
+		{Name: CalculateAndWriteSegmentRoutes, Enabled: true, Run: t.CalculateAndWriteSegmentRoutes},
+		{Name: GenerateChainMakerIDtoNameMapping, Enabled: t.ChainMakerEnabled, Run: t.GenerateChainMakerIDtoNameMapping},
+		{Name: CalculateAndWriteLiRRoutes, Enabled: enableUnicast, Run: t.CalculateAndWriteLiRRoutes},
+		{Name: GenerateAtlasSegmentsAndOutputLinkIdentifiers, Enabled: enableAtlas && !onDemand, Run: t.GenerateAtlasSegmentsAndOutputLinkIdentifiers},
+		{Name: GenerateMultipathSelirPathsAndOutputLinkIdentifiers, Enabled: enableMultipathSelir && !onDemand, Run: t.GenerateMultipathSelirPathsAndOutputLinkIdentifiers},
 	}
 
-	err = t.initializeSteps(initSteps)
+	err = t.runSteps("init", initSteps)
 	if err != nil {
 		// 所有的错误都添加了完整的上下文信息并在这里进行打印
-		return fmt.Errorf("constellation init failed: %w", err)
+		return fmt.Errorf("topology init failed: %w", err)
 	}
 	return nil
-}
-
-func (t *Topology) initStepsNum(initSteps []map[string]InitModule) int {
-	result := 0
-	for _, initStep := range initSteps {
-		for _, initModule := range initStep {
-			if initModule.init {
-				result += 1
-			}
-		}
-	}
-	return result
-}
-
-// InitializeSteps 按步骤进行初始化
-func (t *Topology) initializeSteps(initSteps []map[string]InitModule) (err error) {
-	fmt.Println()
-	moduleNum := t.initStepsNum(initSteps)
-	for idx, initStep := range initSteps {
-		for name, initModule := range initStep {
-			if initModule.init {
-				if err = initModule.initFunction(); err != nil {
-					return fmt.Errorf("init step [%s] failed, %s", name, err)
-				}
-				topologyLogger.Infof("BASE INIT STEP (%d/%d) => init step [%s] success)", idx+1, moduleNum, name)
-			}
-		}
-	}
-	fmt.Println()
-	return
 }
 
 // GenerateNodes 进行节点的生成
 func (t *Topology) GenerateNodes() error {
 	if _, ok := t.topologyInitSteps[GenerateNodes]; ok {
-		topologyLogger.Infof("already generate satellites")
+		topologyLogger.Debugf("already generate nodes")
 		return nil // 重复生成没有必要，但是实际上只要返回就行，不是错误
 	}
 
@@ -149,8 +113,11 @@ func (t *Topology) GenerateNodes() error {
 			return fmt.Errorf("resolve node type failed, %s", err)
 		}
 		switch *nodeType {
-		case types.NetworkNodeType_Router: // 进行普通路由节点的添加
-			routerTmp := nodes.NewRouter(nodeParam.Index, nodeParam.X, nodeParam.Y)
+		case types.NetworkNodeType_Router, types.NetworkNodeType_LirNode:
+			if err := nodeParam.ValidateRouterOptions(); err != nil {
+				return err
+			}
+			routerTmp := nodes.NewRouterWithOptions(nodeParam)
 			t.Routers = append(t.Routers, routerTmp)
 			// 注意只能唯一创建一次
 			abstractNode = node.NewAbstractNode(types.NetworkNodeType_Router, routerTmp, Instance.TopologyGraph)
@@ -165,24 +132,8 @@ func (t *Topology) GenerateNodes() error {
 			t.ChainMakerAbstractNodes = append(t.ChainMakerAbstractNodes, abstractNode)
 			t.AllAbstractNodes = append(t.AllAbstractNodes, abstractNode)
 			t.AbstractNodesMap[chainmakerTmp.ContainerName] = abstractNode
-		case types.NetworkNodeType_LirNode:
-			lirNodeTmp := nodes.NewLiRNode(nodeParam.Index, nodeParam.X, nodeParam.Y, nodeParam.SpecialParams)
-			t.LirNodes = append(t.LirNodes, lirNodeTmp)
-			// 注意只能唯一创建一次
-			abstractNode = node.NewAbstractNode(types.NetworkNodeType_LirNode, lirNodeTmp, Instance.TopologyGraph)
-			t.LirAbstractNodes = append(t.LirAbstractNodes, abstractNode)
-			t.AllAbstractNodes = append(t.AllAbstractNodes, abstractNode)
-			t.AbstractNodesMap[lirNodeTmp.ContainerName] = abstractNode
-		case types.NetworkNodeType_Entrance:
-			entranceTmp := nodes.NewEntrance(nodeParam.Index, nodeParam.X, nodeParam.Y)
-			t.Entrances = append(t.Entrances, entranceTmp)
-			// 注意只能通过实际节点创建抽象节点一次
-			abstractNode = node.NewAbstractNode(types.NetworkNodeType_Entrance, entranceTmp, Instance.TopologyGraph)
-			t.EntranceAbstractNodes = append(t.EntranceAbstractNodes, abstractNode)
-			t.AllAbstractNodes = append(t.AllAbstractNodes, abstractNode)
-			t.AbstractNodesMap[entranceTmp.ContainerName] = abstractNode
 		case types.NetworkNodeType_FabricPeerNode:
-			fmt.Println("create fabric peer node")
+			topologyLogger.Debug("create fabric peer node")
 			fabricPeerTmp := nodes.NewFabricPeerNode(nodeParam.Index, nodeParam.X, nodeParam.Y)
 			t.FabricPeerNodes = append(t.FabricPeerNodes, fabricPeerTmp)
 			// 注意只能进行一次抽象节点的创建
@@ -191,7 +142,7 @@ func (t *Topology) GenerateNodes() error {
 			t.AllAbstractNodes = append(t.AllAbstractNodes, abstractNode)
 			t.AbstractNodesMap[fabricPeerTmp.ContainerName] = abstractNode
 		case types.NetworkNodeType_FabricOrderNode:
-			fmt.Println("create fabric order node")
+			topologyLogger.Debug("create fabric order node")
 			fabricOrderTmp := nodes.NewFabricOrderNode(nodeParam.Index, nodeParam.X, nodeParam.Y)
 			t.FabricOrdererNodes = append(t.FabricOrdererNodes, fabricOrderTmp)
 			// 注意只能进行一次抽象节点的创建
@@ -200,7 +151,7 @@ func (t *Topology) GenerateNodes() error {
 			t.AllAbstractNodes = append(t.AllAbstractNodes, abstractNode)
 			t.AbstractNodesMap[fabricOrderTmp.ContainerName] = abstractNode
 		case types.NetworkNodeType_MaliciousNode:
-			fmt.Println("create malicious node")
+			topologyLogger.Debug("create malicious node")
 			maliciousTmp := nodes.NewMaliciousNode(nodeParam.Index, nodeParam.X, nodeParam.Y)
 			t.MaliciousNodes = append(t.MaliciousNodes, maliciousTmp)
 			// 注意只能进行一次抽象节点的创建
@@ -209,7 +160,7 @@ func (t *Topology) GenerateNodes() error {
 			t.AllAbstractNodes = append(t.AllAbstractNodes, abstractNode)
 			t.AbstractNodesMap[maliciousTmp.ContainerName] = abstractNode
 		case types.NetworkNodeType_FiscoBcosNode:
-			fmt.Println("create fisco bcos node")
+			topologyLogger.Debug("create fisco bcos node")
 			fiscoBcosNodeTmp := nodes.NewFiscoBcosNode(nodeParam.Index, nodeParam.X, nodeParam.Y)
 			t.FiscoBcosNodes = append(t.FiscoBcosNodes, fiscoBcosNodeTmp)
 			// 注意只能进行一次抽象节点的创建
@@ -217,8 +168,10 @@ func (t *Topology) GenerateNodes() error {
 			t.FiscoBcosAbstractNodes = append(t.FiscoBcosAbstractNodes, abstractNode)
 			t.AllAbstractNodes = append(t.AllAbstractNodes, abstractNode)
 			t.AbstractNodesMap[fiscoBcosNodeTmp.ContainerName] = abstractNode
+		default:
+			return fmt.Errorf("unsupported node type: %s", (*nodeType).String())
 		}
-		if judge.IsBlockChainType(*nodeType) {
+		if types.IsBlockChainType(*nodeType) {
 			t.AllChainAbstractNodes = append(t.AllChainAbstractNodes, abstractNode)
 		}
 	}
@@ -229,14 +182,14 @@ func (t *Topology) GenerateNodes() error {
 	t.FiscoBcosEnabled = len(t.FiscoBcosNodes) > 0
 
 	t.topologyInitSteps[GenerateNodes] = struct{}{}
-	topologyLogger.Infof("generate nodes")
+	topologyLogger.Debugf("generate nodes")
 
 	return nil
 }
 
 func (t *Topology) GenerateSubnets() error {
 	if _, ok := t.topologyInitSteps[GenerateSubnets]; ok {
-		topologyLogger.Infof("already generate subnets")
+		topologyLogger.Debugf("already generate subnets")
 		return nil
 	}
 	var err error
@@ -258,13 +211,42 @@ func (t *Topology) GenerateSubnets() error {
 	t.Ipv6SubNets = ipv6Subnets
 
 	t.topologyInitSteps[GenerateSubnets] = struct{}{}
-	topologyLogger.Infof("generate subnets")
+	topologyLogger.Debugf("generate subnets")
 	return nil
 }
 
 func (t *Topology) GenerateLinks() error {
+	edgeIDs := map[string]bool{}
+	for _, spec := range t.TopologyStartParams.TopologyParams.Links {
+		if spec.ForwardLossPPM < 0 || spec.ForwardLossPPM > 1000000 || spec.ReverseLossPPM < 0 || spec.ReverseLossPPM > 1000000 {
+			return fmt.Errorf("link %s: general loss must be in 0..1000000 ppm", spec.EdgeID)
+		}
+		if spec.EdgeID == "" && (spec.ForwardLossPPM != 0 || spec.ReverseLossPPM != 0) {
+			return fmt.Errorf("general link loss requires edge_id")
+		}
+		if t.TopologyStartParams.PathValidationParams.SecPathMabConfig.Enabled && spec.EdgeID == "" {
+			return fmt.Errorf("SEC_PATH_MAB links require edge_id; regenerate the topology")
+		}
+		if spec.EdgeID == "" && (spec.ForwardFault != nil || spec.ReverseFault != nil) {
+			return fmt.Errorf("edge fault requires edge_id")
+		}
+		if err := spec.ForwardFault.Validate(); err != nil {
+			return err
+		}
+		if err := spec.ReverseFault.Validate(); err != nil {
+			return err
+		}
+		if spec.EdgeID != "" {
+			for _, id := range []string{spec.EdgeID, spec.EdgeID + "/reverse"} {
+				if edgeIDs[id] {
+					return fmt.Errorf("duplicate edge_id %s", id)
+				}
+				edgeIDs[id] = true
+			}
+		}
+	}
 	if _, ok := t.topologyInitSteps[GenerateLinks]; ok {
-		topologyLogger.Infof("already generate links")
+		topologyLogger.Debugf("already generate links")
 		return nil
 	}
 
@@ -288,8 +270,9 @@ func (t *Topology) GenerateLinks() error {
 			return fmt.Errorf("get normal node failed, %s", err)
 		}
 		// 获取类型
-		sourceNodeType := sourceAbstractNode.Type
-		targetNodeType := targetAbstractNode.Type
+		// Wire identity may be legacy LirNode even though both execute as Router.
+		sourceNodeType := sourceNormalNode.Type
+		targetNodeType := targetNormalNode.Type
 		currentLinkNums := len(t.Links)
 		linkId := currentLinkNums + 1
 		var linkType types.NetworkLinkType
@@ -331,90 +314,65 @@ func (t *Topology) GenerateLinks() error {
 			ipv4SubNet,
 			ipv6SubNet)
 		sourceNormalNode.Ifidx++
+		abstractLink.ForwardLossPPM, abstractLink.ReverseLossPPM = linkTmp.ForwardLossPPM, linkTmp.ReverseLossPPM
+		sourceIntf.EdgeID, sourceIntf.EdgeFault = linkTmp.EdgeID, linkTmp.ForwardFault
+		targetIntf.EdgeFault = linkTmp.ReverseFault
+		if linkTmp.EdgeID != "" {
+			targetIntf.EdgeID = linkTmp.EdgeID + "/reverse"
+		}
 		targetNormalNode.Ifidx++
 		t.Links = append(t.Links, abstractLink)
 		if _, ok := t.AllLinksMap[sourceNormalNode.ContainerName]; !ok {
 			t.AllLinksMap[sourceNormalNode.ContainerName] = make(map[string]*link.AbstractLink)
 		}
-		t.AllLinksMap[sourceNormalNode.ContainerName][targetNormalNode.ContainerName] = abstractLink
+		key := targetNormalNode.ContainerName
+		if _, exists := t.AllLinksMap[sourceNormalNode.ContainerName][key]; exists {
+			// 简单图保留连通性；完整链路表保留每条平行 veth，防止接口配置遗漏。
+			key = fmt.Sprintf("%s#link-%d", key, linkId)
+		}
+		t.AllLinksMap[sourceNormalNode.ContainerName][key] = abstractLink
 	}
 	// -------------------------------------------
 
 	t.topologyInitSteps[GenerateLinks] = struct{}{}
-	topologyLogger.Infof("generate links")
+	topologyLogger.Debugf("generate links")
 	return nil
 }
 
 // getSourceNodeAndTargetNode 获取源和目的抽象节点
-func (t *Topology) getSourceNodeAndTargetNode(sourceNodeParam, targetNodeParam node_and_link.NodeParam) (*node.AbstractNode, *node.AbstractNode, error) {
-	var sourceNode, targetNode *node.AbstractNode
-	sourceNodeType, err := types.ResolveNodeType(sourceNodeParam.Type)
+func (t *Topology) getSourceNodeAndTargetNode(sourceNodeParam, targetNodeParam topologyparams.NodeParam) (*node.AbstractNode, *node.AbstractNode, error) {
+	sourceNode, err := t.getAbstractNodeByNodeParam(sourceNodeParam)
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve source node type failed, %s", err)
+		return nil, nil, fmt.Errorf("resolve source node failed: %w", err)
 	}
-	targetNodeType, err := types.ResolveNodeType(targetNodeParam.Type)
+	targetNode, err := t.getAbstractNodeByNodeParam(targetNodeParam)
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolve target node type failed, %s", err)
+		return nil, nil, fmt.Errorf("resolve target node failed: %w", err)
 	}
-	// 拿到源节点
-	switch *sourceNodeType {
-	case types.NetworkNodeType_Router:
-		sourceNode = t.RouterAbstractNodes[sourceNodeParam.Index-1]
-	case types.NetworkNodeType_NormalNode:
-		sourceNode = t.NormalAbstractNodes[sourceNodeParam.Index-1]
-	case types.NetworkNodeType_ConsensusNode:
-		sourceNode = t.ConsensusAbstractNodes[sourceNodeParam.Index-1]
-	case types.NetworkNodeType_ChainMakerNode:
-		sourceNode = t.ChainMakerAbstractNodes[sourceNodeParam.Index-1]
-	case types.NetworkNodeType_MaliciousNode:
-		sourceNode = t.MaliciousAbstractNodes[sourceNodeParam.Index-1]
-	case types.NetworkNodeType_FiscoBcosNode:
-		sourceNode = t.FiscoBcosAbstractNodes[sourceNodeParam.Index-1]
-	case types.NetworkNodeType_LirNode:
-		sourceNode = t.LirAbstractNodes[sourceNodeParam.Index-1]
-	case types.NetworkNodeType_Entrance:
-		sourceNode = t.EntranceAbstractNodes[sourceNodeParam.Index-1]
-	case types.NetworkNodeType_FabricPeerNode:
-		sourceNode = t.FabricPeerAbstractNodes[sourceNodeParam.Index-1]
-	case types.NetworkNodeType_FabricOrderNode:
-		sourceNode = t.FabricOrderAbstractNodes[sourceNodeParam.Index-1]
-	default:
-		return nil, nil, fmt.Errorf("unsupported source node type: %s", *sourceNodeType)
-	}
-
-	// 拿到目的节点
-	switch *targetNodeType {
-	case types.NetworkNodeType_Router:
-		targetNode = t.RouterAbstractNodes[targetNodeParam.Index-1]
-	case types.NetworkNodeType_NormalNode:
-		targetNode = t.NormalAbstractNodes[targetNodeParam.Index-1]
-	case types.NetworkNodeType_ConsensusNode:
-		targetNode = t.ConsensusAbstractNodes[targetNodeParam.Index-1]
-	case types.NetworkNodeType_ChainMakerNode:
-		targetNode = t.ChainMakerAbstractNodes[targetNodeParam.Index-1]
-	case types.NetworkNodeType_MaliciousNode:
-		targetNode = t.MaliciousAbstractNodes[targetNodeParam.Index-1]
-	case types.NetworkNodeType_FiscoBcosNode:
-		targetNode = t.FiscoBcosAbstractNodes[targetNodeParam.Index-1]
-	case types.NetworkNodeType_LirNode:
-		targetNode = t.LirAbstractNodes[targetNodeParam.Index-1]
-	case types.NetworkNodeType_Entrance:
-		targetNode = t.EntranceAbstractNodes[targetNodeParam.Index-1]
-	case types.NetworkNodeType_FabricPeerNode:
-		targetNode = t.FabricPeerAbstractNodes[targetNodeParam.Index-1]
-	case types.NetworkNodeType_FabricOrderNode:
-		targetNode = t.FabricOrderAbstractNodes[targetNodeParam.Index-1]
-	default:
-		return nil, nil, fmt.Errorf("unsupported target node type: %s", *sourceNodeType)
-	}
-
 	return sourceNode, targetNode, nil
+}
+
+// getAbstractNodeByNodeParam 按节点类型与编号查找已生成的抽象节点。
+// 不能把 Index 当作数组下标：节点编号可能是稀疏的，且数组顺序取决于输入顺序。
+func (t *Topology) getAbstractNodeByNodeParam(nodeParam topologyparams.NodeParam) (*node.AbstractNode, error) {
+	if _, err := types.ResolveNodeType(nodeParam.Type); err != nil {
+		return nil, fmt.Errorf("resolve node type failed: %w", err)
+	}
+	nodeName, err := topologyparams.ResolveNodeNameWithNodeParam(&nodeParam)
+	if err != nil {
+		return nil, fmt.Errorf("resolve node name failed: %w", err)
+	}
+	abstractNode, ok := t.AbstractNodesMap[nodeName]
+	if !ok {
+		return nil, fmt.Errorf("node %s not found", nodeName)
+	}
+	return abstractNode, nil
 }
 
 // GenerateFrrConfigurationFiles 进行 frr 配置文件的生成
 func (t *Topology) GenerateFrrConfigurationFiles() error {
 	if _, ok := t.topologyInitSteps[GenerateFrrConfigurationFiles]; ok {
-		topologyLogger.Infof("already generate frr configuration files")
+		topologyLogger.Debugf("already generate frr configuration files")
 		return nil
 	}
 
@@ -426,56 +384,53 @@ func (t *Topology) GenerateFrrConfigurationFiles() error {
 		if err != nil {
 			return fmt.Errorf("unsupported ")
 		}
-		if selectedOspfVersion == "ospfv2" {
-			err = normalNode.GenerateOspfV2FrrConfig(routerId)
-			if err != nil {
-				return fmt.Errorf("generate ospfv2 frr configuration files failed, %s", err)
-			}
-		} else if selectedOspfVersion == "ospfv3" {
-			// 生成 ospfv3 配置
-			err = normalNode.GenerateOspfV3FrrConfig(routerId)
-			if err != nil {
-				return fmt.Errorf("generate ospfv3 frr configuration files failed, %s", err)
-			}
-		} else {
-			return fmt.Errorf("unsupported ospf version: %s", selectedOspfVersion)
+		if err := normalNode.GenerateFrrConfig(routerId, selectedOspfVersion); err != nil {
+			return err
 		}
 	}
 
 	t.topologyInitSteps[GenerateFrrConfigurationFiles] = struct{}{}
-	topologyLogger.Infof("generate frr configuration files")
+	topologyLogger.Debugf("generate frr configuration files")
 	return nil
 }
 
 // GenerateChainMakerConfig 进行 ChainMaker 配置文件的生成
 func (t *Topology) GenerateChainMakerConfig() error {
 	if _, ok := t.topologyInitSteps[GenerateChainMakerConfig]; ok {
-		topologyLogger.Infof("already generate chain maker config")
+		topologyLogger.Debugf("already generate chain maker config")
 		return nil
 	}
 
 	chainMakerNodeCount := len(t.ChainmakerNodes)
 	if chainMakerNodeCount == 0 {
-		topologyLogger.Infof("no chainmaker nodes -> not generate")
+		topologyLogger.Debugf("no chainmaker nodes -> not generate")
 		return nil
 	}
 
-	ipv4Addresses := t.GetChainMakerNodeListenAddresses()
+	// Configuration names, ports and org IDs use the node ID, not slice order.
+	ipv4Addresses := make([]string, chainMakerNodeCount)
+	for _, n := range t.ChainmakerNodes {
+		if n.Id < 1 || n.Id > chainMakerNodeCount || ipv4Addresses[n.Id-1] != "" || len(n.Interfaces) == 0 {
+			return fmt.Errorf("ChainMaker nodes require unique contiguous IDs 1..%d and a network interface", chainMakerNodeCount)
+		}
+		ipv4Addresses[n.Id-1] = strings.SplitN(n.Interfaces[0].SourceIpv4Addr, "/", 2)[0]
+	}
 	t.chainMakerPrepare = chainmaker_prepare.NewChainMakerPrepare(chainMakerNodeCount, ipv4Addresses, t.TopologyStartParams.BlockChainParams.BasicBlockChainParmas.ConsensusType)
 	err := t.chainMakerPrepare.Generate()
+	t.TopologyStartParams.ChainMakerRuntime = t.chainMakerPrepare.Runtime
 	if err != nil {
 		return fmt.Errorf("generate chain maker config files failed, %s", err)
 	}
 
 	t.topologyInitSteps[GenerateChainMakerConfig] = struct{}{}
-	topologyLogger.Infof("generate chain maker config")
+	topologyLogger.Debugf("generate chain maker config")
 	return nil
 }
 
 // GenerateFabricConfig 进行 fabric 配置文件的生成
 func (t *Topology) GenerateFabricConfig() error {
 	if _, ok := t.topologyInitSteps[GenerateFabricConfig]; ok {
-		topologyLogger.Infof("already generate fabric config")
+		topologyLogger.Debugf("already generate fabric config")
 		return nil
 	}
 
@@ -486,7 +441,7 @@ func (t *Topology) GenerateFabricConfig() error {
 
 	// 如果都为0 直接返回
 	if (fabricPeerNodesCount == 0) && (fabricOrdererNodesCount == 0) {
-		topologyLogger.Infof("no fabric nodes -> not generate")
+		topologyLogger.Debugf("no fabric nodes -> not generate")
 		return nil
 	}
 
@@ -500,13 +455,13 @@ func (t *Topology) GenerateFabricConfig() error {
 	}
 
 	t.topologyInitSteps[GenerateFabricConfig] = struct{}{}
-	topologyLogger.Infof("generate fabric config")
+	topologyLogger.Debugf("generate fabric config")
 	return nil
 }
 
 func (t *Topology) GenerateFiscoBcosConfig() error {
 	if _, ok := t.topologyInitSteps[GenerateFiscoBcosConfig]; ok {
-		topologyLogger.Infof("already generate fisco bcos config")
+		topologyLogger.Debugf("already generate fisco bcos config")
 		return nil
 	}
 
@@ -515,7 +470,7 @@ func (t *Topology) GenerateFiscoBcosConfig() error {
 
 	// 如果为空, 直接进行返回
 	if fiscoBcosNodesCount == 0 {
-		topologyLogger.Infof("no fisco bcos nodes -> not generate")
+		topologyLogger.Debugf("no fisco bcos nodes -> not generate")
 		return nil
 	}
 
@@ -536,13 +491,13 @@ func (t *Topology) GenerateFiscoBcosConfig() error {
 	}
 
 	t.topologyInitSteps[GenerateFiscoBcosConfig] = struct{}{}
-	topologyLogger.Infof("generate fisco bcos config")
+	topologyLogger.Debugf("generate fisco bcos config")
 	return nil
 }
 
 func (t *Topology) GenerateFabricNodeIDtoAddressMapping() error {
 	if _, ok := t.topologyInitSteps[GenerateFabricNodeIDtoAddressMapping]; ok {
-		topologyLogger.Infof("already generate fabricNodeIDtoAddressMapping")
+		topologyLogger.Debugf("already generate fabricNodeIDtoAddressMapping")
 		return nil
 	}
 
@@ -563,7 +518,7 @@ func (t *Topology) GenerateFabricNodeIDtoAddressMapping() error {
 		containerDir := filepath.Join(configs.TopConfiguration.PathConfig.ConfigGeneratePath, containerName)
 		fabricDir := filepath.Join(containerDir, "fabric")
 
-		err := dir.Generate(fabricDir)
+		err := fsutil.Generate(fabricDir)
 		if err != nil {
 			return fmt.Errorf("generate fabric dir failed")
 		}
@@ -581,66 +536,46 @@ func (t *Topology) GenerateFabricNodeIDtoAddressMapping() error {
 	}
 
 	t.topologyInitSteps[GenerateFabricNodeIDtoAddressMapping] = struct{}{}
-	topologyLogger.Infof("generate fabricNodeID to address mapping")
+	topologyLogger.Debugf("generate fabricNodeID to address mapping")
 	return nil
 }
 
 // GenerateAddressMapping 生成地址映射
 func (t *Topology) GenerateAddressMapping() error {
-	if _, ok := t.topologyInitSteps[GenerateAddressMapping]; ok {
-		topologyLogger.Infof("already generate address mapping")
-		return nil
+	if err := route.PopulateNodeBasics(t.AllAbstractNodes, t.AllLinksMap); err != nil {
+		return err
 	}
-
-	addressMapping, err := t.GetContainerNameToAddressMapping()
-	if err != nil {
-		return fmt.Errorf("get container name to address mapping failed, %w", err)
+	if err := t.prepareMabLearning(); err != nil {
+		return err
 	}
-
-	idMapping, err := t.GetContainerNameToGraphIdMapping()
-	if err != nil {
-		return fmt.Errorf("generate id mapping files failed, %w", err)
-	}
-
-	finalString := ""
-	for containerName, ipv4andipv6 := range addressMapping {
-		graphId := idMapping[containerName]
-		finalString += fmt.Sprintf("%s->%d->%s->%s\n", containerName, graphId, ipv4andipv6[0], ipv4andipv6[1])
-	}
-
-	// 进行所有节点的遍历
-	for _, abstractNode := range t.AllAbstractNodes {
-		var f *os.File
-		var normalNode *normal_node.NormalNode
-		var outputDir string
-		var outputFilePath string
-		normalNode, err = abstractNode.GetNormalNodeFromAbstractNode()
-		if err != nil {
-			return fmt.Errorf("generate address mapping files failed, %s", err)
+	// 攻击节点使用独立镜像，保留其既有地址文件；LirNode 只消费 JSON。
+	for _, abstract := range t.AllAbstractNodes {
+		if abstract.Type != types.NetworkNodeType_MaliciousNode {
+			continue
 		}
-		containerName := normalNode.ContainerName
-		outputDir = filepath.Join(configs.TopConfiguration.PathConfig.ConfigGeneratePath, containerName)
-		outputFilePath = filepath.Join(outputDir, "route/address_mapping.conf")
-		// 创建一个文件
-		// /simulation/containerName/address_mapping.conf
-		f, err = os.Create(outputFilePath)
+		n, err := abstract.GetNormalNodeFromAbstractNode()
 		if err != nil {
-			return fmt.Errorf("error create file %v", err)
+			return err
 		}
-		_, err = f.WriteString(finalString)
-		if err != nil {
-			return fmt.Errorf("error write file %w", err)
+		text := ""
+		for _, endpoint := range n.Config.Endpoints {
+			text += fmt.Sprintf("%s->%d->%s->%s\n", endpoint.Name, endpoint.GraphNodeID, endpoint.IPv4, endpoint.IPv6)
+		}
+		routeDir := filepath.Join(configs.TopConfiguration.PathConfig.ConfigGeneratePath, n.ContainerName, "route")
+		if err := os.MkdirAll(routeDir, 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(routeDir, "address_mapping.conf"), []byte(text), 0644); err != nil {
+			return err
 		}
 	}
-
 	t.topologyInitSteps[GenerateAddressMapping] = struct{}{}
-	topologyLogger.Infof("generate address mapping")
 	return nil
 }
 
 func (t *Topology) GeneratePortMapping() error {
 	if _, ok := t.topologyInitSteps[GeneratePortMapping]; ok {
-		topologyLogger.Infof("already generate port mapping")
+		topologyLogger.Debugf("already generate port mapping")
 		return nil
 	}
 
@@ -660,13 +595,32 @@ func (t *Topology) GeneratePortMapping() error {
 	}
 
 	finalString := ""
-	for key, value := range chainMakerPortMapping {
+	// 对容器名排序，保证每次生成的文件内容一致（map 遍历顺序是随机的）
+	sortedChainMakerKeys := make([]string, 0, len(chainMakerPortMapping))
+	for key := range chainMakerPortMapping {
+		sortedChainMakerKeys = append(sortedChainMakerKeys, key)
+	}
+	sort.Strings(sortedChainMakerKeys)
+	for _, key := range sortedChainMakerKeys {
+		value := chainMakerPortMapping[key]
 		finalString += fmt.Sprintf("%s->%d->%d\n", key, value.p2pPort, value.rpcPort)
 	}
-	for key, value := range fabricPortMapping {
+	sortedFabricKeys := make([]string, 0, len(fabricPortMapping))
+	for key := range fabricPortMapping {
+		sortedFabricKeys = append(sortedFabricKeys, key)
+	}
+	sort.Strings(sortedFabricKeys)
+	for _, key := range sortedFabricKeys {
+		value := fabricPortMapping[key]
 		finalString += fmt.Sprintf("%s->%d->%d\n", key, value.OrdererAdminListenPort, value.OrdererGeneralListenPort)
 	}
-	for key, value := range fiscoBcosPortMapping {
+	sortedFiscoBcosKeys := make([]string, 0, len(fiscoBcosPortMapping))
+	for key := range fiscoBcosPortMapping {
+		sortedFiscoBcosKeys = append(sortedFiscoBcosKeys, key)
+	}
+	sort.Strings(sortedFiscoBcosKeys)
+	for _, key := range sortedFiscoBcosKeys {
+		value := fiscoBcosPortMapping[key]
 		finalString += fmt.Sprintf("%s->%d->%d\n", key, value.p2pPort, value.rpcPort)
 	}
 
@@ -696,14 +650,14 @@ func (t *Topology) GeneratePortMapping() error {
 	}
 
 	t.topologyInitSteps[GeneratePortMapping] = struct{}{}
-	topologyLogger.Infof("generate port mapping")
+	topologyLogger.Debugf("generate port mapping")
 	return nil
 }
 
 // CalculateAndWriteSegmentRoutes 进行段路由的计算
 func (t *Topology) CalculateAndWriteSegmentRoutes() error {
 	if _, ok := t.topologyInitSteps[CalculateAndWriteSegmentRoutes]; ok {
-		topologyLogger.Infof("already calculate segment routes")
+		topologyLogger.Debugf("already calculate segment routes")
 		return nil
 	}
 
@@ -715,186 +669,43 @@ func (t *Topology) CalculateAndWriteSegmentRoutes() error {
 	}
 
 	t.topologyInitSteps[CalculateAndWriteSegmentRoutes] = struct{}{}
-	topologyLogger.Infof("calculate segment routes")
+	topologyLogger.Debugf("calculate segment routes")
 	return nil
 }
 
 // CalculateAndWriteLiRRoutes 进行 LiR 路由的计算
 func (t *Topology) CalculateAndWriteLiRRoutes() error {
-	if _, ok := t.topologyInitSteps[CalculateAndWriteLiRRoutes]; ok {
-		topologyLogger.Infof("already calculate path_validation routes")
-		return nil
+	if err := route.PopulateLiRRoutes(t.AllAbstractNodes, &t.AllLinksMap, t.TopologyGraph, configs.TopConfiguration.StartTopologyParams.PathValidationParams.BasicConfig.TransmissionType); err != nil {
+		return err
 	}
-
-	// simulation 文件夹的位置
-	simulationDir := configs.TopConfiguration.PathConfig.ConfigGeneratePath
-
-	// 所有的节点的 LiR 路由
-	allLiRRoutes := make([]string, 0)
-
-	// 遍历所有节点生成路由文件
-	for _, abstractNode := range t.AllAbstractNodes {
-		// 获取单个节点的路由条目集合
-		lirRoute, err := route.GenerateLiRRoute(abstractNode, &(t.AllLinksMap), Instance.TopologyGraph)
-		if err != nil {
-			return fmt.Errorf("generate path_validation route failed: %w", err)
-		}
-		// 更新总路由条目
-		allLiRRoutes = append(allLiRRoutes, lirRoute)
-	}
-
-	allLirRoutesString := strings.Join(allLiRRoutes, "\n")
-
-	// 准备写入文件
-	for index, abstractNode := range t.AllAbstractNodes {
-		// 提取普通节点
-		normalNode, err := abstractNode.GetNormalNodeFromAbstractNode()
-		if err != nil {
-			return fmt.Errorf("cannot get normal node from abstract node, %w", err)
-		}
-		// route 文件夹的位置
-		routeDir := filepath.Join(simulationDir, normalNode.ContainerName, "route")
-		// 进行文件夹的生成
-		err = dir.Generate(routeDir)
-		if err != nil {
-			return fmt.Errorf("cannot generate route directory, %w", err)
-		}
-		// 单节点路由文件的路径
-		lirRouteFilePath := filepath.Join(routeDir, "lir.txt")
-		// 所有节点路由文件的路径
-		allLiRRouteFilePath := filepath.Join(routeDir, "all_lir.txt")
-		// 单播的时候每个节点进行写入
-		if configs.TopConfiguration.StartTopologyParams.PathValidationParams.BasicConfig.TransmissionType == (int)(types.TransmissionType_UNICAST) {
-			currentNodeString := allLiRRoutes[index]
-			err = file.WriteStringIntoFile(lirRouteFilePath, currentNodeString)
-			if err != nil {
-				return fmt.Errorf("error writing lir.txt file, %w", err)
-			}
-		}
-		// 多播的时候只在源节点进行写入
-		if (normalNode.Id == 1) && (configs.TopConfiguration.StartTopologyParams.PathValidationParams.BasicConfig.TransmissionType == (int)(types.TransmissionType_MULTICAST)) {
-			err = file.WriteStringIntoFile(allLiRRouteFilePath, allLirRoutesString)
-			if err != nil {
-				return fmt.Errorf("error writing all_lir.txt")
-			}
-		}
-	}
-
 	t.topologyInitSteps[CalculateAndWriteLiRRoutes] = struct{}{}
-	topologyLogger.Infof("calculate path_validation routes")
-	return nil
-}
-
-// GenerateIfnameToLinkIdentifierMapping 生成从接口名到链路标识的映射
-func (t *Topology) GenerateIfnameToLinkIdentifierMapping() (err error) {
-	if _, ok := t.topologyInitSteps[GenerateIfnameToLinkIdentifierMapping]; ok {
-		topologyLogger.Infof("already generate ifname to link identifier")
-		return nil
-	}
-
-	finalMapping := map[string]string{}
-	allInterfaceList := ""
-
-	// 进行所有的链路的遍历
-	for _, abstractLink := range t.Links {
-		// 提取源节点信息
-		sourceNode := abstractLink.SourceNode
-		sourceIntf := abstractLink.SourceInterface
-		var sourceNormalNode *normal_node.NormalNode
-		sourceNormalNode, err = sourceNode.GetNormalNodeFromAbstractNode()
-		if err != nil {
-			return fmt.Errorf("get normal node from abstract node failed: %v", err)
-		}
-		sourceNodeIdx := sourceNormalNode.Id
-
-		// 提取目的节点信息
-		targetNode := abstractLink.TargetNode
-		targetIntf := abstractLink.TargetInterface
-		var targetNormalNode *normal_node.NormalNode
-		targetNormalNode, err = targetNode.GetNormalNodeFromAbstractNode()
-		if err != nil {
-			return fmt.Errorf("get normal node from abstract node failed: %v", err)
-		}
-		targetNodeIdx := targetNormalNode.Id
-
-		// 更新源接口
-		sourceDesc := fmt.Sprintf("%s->%d->%d->%d->%s\n", sourceIntf.IfName, sourceIntf.LinkIdentifier, sourceNodeIdx, targetNodeIdx, sourceIntf.TargetIpv4Addr)
-		if result, ok := finalMapping[sourceNormalNode.ContainerName]; !ok {
-			result += sourceDesc
-			finalMapping[sourceNormalNode.ContainerName] = result
-		} else {
-			result = sourceDesc
-			finalMapping[sourceNormalNode.ContainerName] += result
-		}
-		allInterfaceList = allInterfaceList + sourceDesc
-
-		// 更新目的接口
-		targetDesc := fmt.Sprintf("%s->%d->%d->%d->%s\n", targetIntf.IfName, targetIntf.LinkIdentifier, targetNodeIdx, sourceNodeIdx, targetIntf.TargetIpv4Addr)
-		if result, ok := finalMapping[targetNormalNode.ContainerName]; !ok {
-			result += targetDesc
-			finalMapping[targetNormalNode.ContainerName] = result
-		} else {
-			result = targetDesc
-			finalMapping[targetNormalNode.ContainerName] += result
-		}
-		allInterfaceList = allInterfaceList + targetDesc
-	}
-
-	// 进行所有的节点的遍历
-	for _, abstractNode := range t.AllAbstractNodes {
-		var normalNode *normal_node.NormalNode
-		normalNode, err = abstractNode.GetNormalNodeFromAbstractNode()
-		if err != nil {
-			return fmt.Errorf("generate ifname to link identifier mapping files failed, %w", err)
-		}
-		// simulationDir 文件夹的位置
-		simulationDir := configs.TopConfiguration.PathConfig.ConfigGeneratePath
-		// interface dir 文件架的位置
-		outputDir := filepath.Join(simulationDir, normalNode.ContainerName, "interface")
-		// 进行文件夹的创建
-		err = os.MkdirAll(outputDir, os.ModePerm)
-		if err != nil {
-			return fmt.Errorf("mkdir for interface error: %w", err)
-		}
-		filePath := filepath.Join(outputDir, "interface.txt")
-		// 进行写入
-		var writeFile *os.File
-		writeFile, err = os.OpenFile(filePath, os.O_RDWR|os.O_TRUNC|os.O_CREATE, 0666)
-		if err != nil {
-			return fmt.Errorf("Error opening file %s: %s\n", filePath, err)
-		}
-		_, err = writeFile.WriteString(finalMapping[normalNode.ContainerName])
-		if err != nil {
-			return fmt.Errorf("Error writing to file %s: %s\n", filePath, err)
-		}
-		// 如果是源节点的话则进行写入的操作
-		if normalNode.Id == 1 {
-			err = file.WriteStringIntoFile(filepath.Join(outputDir, "all_interfaces.txt"), allInterfaceList)
-			if err != nil {
-				return fmt.Errorf("create all_interfaces.txt file failed: %w", err)
-			}
-		}
-	}
-
-	t.topologyInitSteps[GenerateIfnameToLinkIdentifierMapping] = struct{}{}
-	topologyLogger.Infof("generate ifname to link identifier")
-	return nil
+	return t.validateChainMakerP2P()
 }
 
 func (t *Topology) GenerateChainMakerIDtoNameMapping() error {
 	if _, ok := t.topologyInitSteps[GenerateChainMakerIDtoNameMapping]; ok {
-		topologyLogger.Infof("already generate chainmaker id to name mapping")
+		topologyLogger.Debugf("already generate chainmaker id to name mapping")
 		return nil
 	}
 
 	// 将 mapping 写入文件之中
+	// 对 peerId 排序，保证输出顺序确定，且最后一个条目不带换行
+	peerIds := make([]string, 0, len(t.chainMakerPrepare.PeerIdToIndexMapping))
+	for peerId := range t.chainMakerPrepare.PeerIdToIndexMapping {
+		peerIds = append(peerIds, peerId)
+	}
+	sort.Strings(peerIds)
+	namesByID := make(map[int]string, len(t.ChainmakerNodes))
+	for _, n := range t.ChainmakerNodes {
+		namesByID[n.Id] = n.ContainerName
+	}
 	finalString := ""
-	count := 0
-	for peerId, index := range t.chainMakerPrepare.PeerIdToIndexMapping {
-		if count != (len(t.chainMakerPrepare.PeerIdToIndexMapping) - 1) {
-			finalString += fmt.Sprintf("%s,%s\n", peerId, t.ChainmakerNodes[index].ContainerName)
+	for idx, peerId := range peerIds {
+		index := t.chainMakerPrepare.PeerIdToIndexMapping[peerId]
+		if idx != (len(peerIds) - 1) {
+			finalString += fmt.Sprintf("%s,%s\n", peerId, namesByID[index+1])
 		} else {
-			finalString += fmt.Sprintf("%s,%s", peerId, t.ChainmakerNodes[index].ContainerName)
+			finalString += fmt.Sprintf("%s,%s", peerId, namesByID[index+1])
 		}
 	}
 	// 需要进行所有的长安链节点的遍历
@@ -902,297 +713,14 @@ func (t *Topology) GenerateChainMakerIDtoNameMapping() error {
 		mappingFilePath := fmt.Sprintf("%s/%s/peerIdToContainerName.txt",
 			configs.TopConfiguration.PathConfig.ConfigGeneratePath,
 			chainMakerNode.ContainerName)
-		err := file.WriteStringIntoFile(mappingFilePath, finalString)
-		fmt.Println(mappingFilePath)
+		err := fsutil.WriteStringIntoFile(mappingFilePath, finalString)
+		topologyLogger.Debug(mappingFilePath)
 		if err != nil {
 			return fmt.Errorf("write string into file error: %v", err)
 		}
 	}
 
 	t.topologyInitSteps[GenerateChainMakerIDtoNameMapping] = struct{}{}
-	topologyLogger.Infof("generate chainmaker id to name mapping")
-	return nil
-}
-
-// GenerateAtlasSegmentsAndOutputLinkIdentifiers 生成 Segments 和 output link identifiers
-func (t *Topology) GenerateAtlasSegmentsAndOutputLinkIdentifiers() error {
-	if _, ok := t.topologyInitSteps[GenerateAtlasSegmentsAndOutputLinkIdentifiers]; ok {
-		topologyLogger.Infof("already generate segments and output link identifiers")
-		return nil
-	}
-
-	// 图配置
-	resourcesFilePath := configs.TopConfiguration.PathConfig.ResourcesPath
-	multipathFileName := configs.TopConfiguration.StartTopologyParams.PathValidationParams.MultipathConfig.MultipathFileName
-	multipathFilePath := filepath.Join(resourcesFilePath, fmt.Sprintf("multipath/complex/%s", multipathFileName))
-	paths, segments, nodeSegmentsMapping, graphParams := generate.GenerateAtlasPathsAndSegmentsViaPathsFile(multipathFilePath)
-
-	// 源节点的处理流程
-	// ----------------------------------------------------------------------------------------------------
-	var allUniqueOutputLinkIndentifiers = make(map[int]struct{})
-
-	// 根据 paths 找到所有的 Link identifiers
-	for _, path := range paths {
-		sourceNodeName := path.NodeList[0].NodeName
-		targetNodeName := path.NodeList[1].NodeName
-		if abstractLink, ok := t.AllLinksMap[sourceNodeName][targetNodeName]; ok {
-			if _, ok = allUniqueOutputLinkIndentifiers[abstractLink.SourceInterface.LinkIdentifier]; !ok {
-				allUniqueOutputLinkIndentifiers[abstractLink.SourceInterface.LinkIdentifier] = struct{}{}
-			}
-		} else if abstractLink, ok = t.AllLinksMap[targetNodeName][sourceNodeName]; ok {
-			if _, ok = allUniqueOutputLinkIndentifiers[abstractLink.TargetInterface.LinkIdentifier]; !ok {
-				allUniqueOutputLinkIndentifiers[abstractLink.TargetInterface.LinkIdentifier] = struct{}{}
-			}
-		} else {
-			fmt.Printf("cannot find link identifier\n")
-		}
-	}
-	simulationDir := configs.TopConfiguration.PathConfig.ConfigGeneratePath
-	nodeDir := filepath.Join(simulationDir, graphParams.Source)
-	multipathOutputLinkIdentifiersFilePath := filepath.Join(nodeDir, "multipath_output_link_identifiers.txt")
-	linkIdentifiersString := fmt.Sprintf("%d,%d,", graphParams.DestinationIndex, len(allUniqueOutputLinkIndentifiers))
-	count := 0
-	for linkIdentifier, _ := range allUniqueOutputLinkIndentifiers {
-		if count != (len(allUniqueOutputLinkIndentifiers) - 1) {
-			linkIdentifiersString += fmt.Sprintf("%d,", linkIdentifier)
-		} else {
-			linkIdentifiersString += fmt.Sprintf("%d", linkIdentifier)
-		}
-		count += 1
-	}
-	err := file.WriteStringIntoFile(multipathOutputLinkIdentifiersFilePath, linkIdentifiersString)
-	if err != nil {
-		return fmt.Errorf("write string into file error: %v", err)
-	}
-
-	// 源头节点的 segments
-	multipathSegmentsFilePath := filepath.Join(nodeDir, "multipath_segments.txt")
-	multipathSegmentsString := ""
-	for index, segment := range segments {
-		if index != (len(segments) - 1) {
-			segmentString := entities.SegmentToIndexString(segment)
-			multipathSegmentsString += fmt.Sprintf("%s\n", segmentString)
-		} else {
-			segmentString := entities.SegmentToIndexString(segment)
-			multipathSegmentsString += fmt.Sprintf("%s", segmentString)
-		}
-	}
-	err = file.WriteStringIntoFile(multipathSegmentsFilePath, multipathSegmentsString)
-	if err != nil {
-		return fmt.Errorf("write string into file error: %v", err)
-	}
-
-	// ----------------------------------------------------------------------------------------------------
-
-	// 中间节点的 segments
-	// ----------------------------------------------------------------------------------------------------
-	// 每个节点进行 nodeSegment 的存储
-	for nodeName, nodeSegments := range nodeSegmentsMapping {
-		// 源节点不进行插入
-		if nodeName == graphParams.Source {
-			continue
-		}
-		nodeDir = filepath.Join(simulationDir, nodeName)
-		// 进行每个中间节点的 segment list 的构造
-		intermediateMultipathSegmentsFilePath := filepath.Join(nodeDir, "intermediate_multipath_segments.txt")
-		intermediateMultipathSegmentsString := ""
-		for index, nodeSegment := range nodeSegments {
-			if index != (len(nodeSegments) - 1) {
-				segmentString := entities.SegmentToIndexString(nodeSegment)
-				intermediateMultipathSegmentsString += fmt.Sprintf("%s\n", segmentString)
-			} else {
-				segmentString := entities.SegmentToIndexString(nodeSegment)
-				intermediateMultipathSegmentsString += fmt.Sprintf("%s", segmentString)
-			}
-		}
-		err = file.WriteStringIntoFile(intermediateMultipathSegmentsFilePath, intermediateMultipathSegmentsString)
-		if err != nil {
-			return fmt.Errorf("write string into file error: %v", err)
-		}
-	}
-
-	t.topologyInitSteps[GenerateAtlasSegmentsAndOutputLinkIdentifiers] = struct{}{}
-	topologyLogger.Infof("generate segments and output link identifiers")
-	return nil
-}
-
-// GenerateMultipathSelirPathsAndOutputLinkIdentifiers (1) 源和目的节点插入全部的路由 (2) 中间节点只需要存储 output_link_identifiers. 确实不需要 array_based and hash_based routing table
-func (t *Topology) GenerateMultipathSelirPathsAndOutputLinkIdentifiers() error {
-	if _, ok := t.topologyInitSteps[GenerateMultipathSelirPathsAndOutputLinkIdentifiers]; ok {
-		topologyLogger.Infof("already generate multipath selir mulitpaths and output link identifiers")
-		return nil
-	}
-
-	// 最终结果
-	var finalResult []string
-
-	// 图配置
-	// ----------------------------------------------------------------------------------------------------
-	resourcesFilePath := configs.TopConfiguration.PathConfig.ResourcesPath
-	multipathFileName := configs.TopConfiguration.StartTopologyParams.PathValidationParams.MultipathConfig.MultipathFileName
-	multipathFilePath := filepath.Join(resourcesFilePath, fmt.Sprintf("multipath/complex/%s", multipathFileName))
-	multipathSelirComplexGraph, paths, nameToNodeMapping, sourceStr, destinationStr := generate.GenerateMultipathSelirMultipathsViaPathsFile(multipathFilePath)
-
-	// 进行源和目的节点的提取
-	sourceIndex, _ := extract.NumberFromString(sourceStr)
-	destinationIndex, _ := extract.NumberFromString(destinationStr)
-
-	// 进行 relationship 的生成
-	// ----------------------------------------------------------------------------------------------------
-	for splitNode, mappings := range multipathSelirComplexGraph.RelationshipMapping {
-		simulationDir := configs.TopConfiguration.PathConfig.ConfigGeneratePath
-		outputDir := filepath.Join(simulationDir, splitNode)
-		relationshipFilePath := filepath.Join(outputDir, "relationship.txt")
-		finalString := ""
-		for index, singleMapping := range mappings {
-			if index != (len(mappings) - 1) {
-				finalString += fmt.Sprintf("%s\n", singleMapping)
-			} else {
-				finalString += fmt.Sprintf("%s", singleMapping)
-			}
-		}
-		err := file.WriteStringIntoFile(relationshipFilePath, finalString)
-		if err != nil {
-			return fmt.Errorf("write string into file error: %v", err)
-		}
-	}
-
-	// ----------------------------------------------------------------------------------------------------
-
-	// 根据 paths 进行路由条目的生成
-	// ----------------------------------------------------------------------------------------------------
-	for _, path := range paths {
-		var linkIdentifiers []int
-		var nodeIds []int
-		for index := 0; index < len(path.NodeList); index++ {
-			if index != (len(path.NodeList) - 1) {
-				nextNodeIndex := index + 1
-				sourceNode := path.NodeList[index]
-				targetNode := path.NodeList[nextNodeIndex]
-				sourceNodeName := sourceNode.NodeName
-				targetNodeName := targetNode.NodeName
-				var abstractLink *link.AbstractLink
-				var ok bool
-				if abstractLink, ok = t.AllLinksMap[sourceNodeName][targetNodeName]; ok {
-					abstractLink = t.AllLinksMap[sourceNodeName][targetNodeName]
-				} else if abstractLink, ok = t.AllLinksMap[targetNodeName][sourceNodeName]; ok {
-					abstractLink = t.AllLinksMap[targetNodeName][sourceNodeName]
-				} else {
-					abstractLink = nil
-					return fmt.Errorf("cannot find link")
-				}
-				linkIdentifier := abstractLink.SourceInterface.LinkIdentifier
-				nodeId := targetNode.Index
-				linkIdentifiers = append(linkIdentifiers, linkIdentifier)
-				nodeIds = append(nodeIds, nodeId)
-			}
-		}
-		generateLiRRouteString := route.GenerateLiRRoutingString((int64)(sourceIndex), (int64)(destinationIndex), linkIdentifiers, nodeIds)
-		finalResult = append(finalResult, generateLiRRouteString)
-	}
-	// ----------------------------------------------------------------------------------------------------
-
-	// 源和目的路由配置
-	// ----------------------------------------------------------------------------------------------------
-
-	// simulation dir 的位置
-	simulationDir := configs.TopConfiguration.PathConfig.ConfigGeneratePath
-
-	// containerNames
-	containerNames := []string{sourceStr}
-	// 遍历 containerName 进行写入 (只向源节点写入)
-	for _, containerName := range containerNames {
-		// route dir 文件的位置
-		outputDir := filepath.Join(simulationDir, containerName, "route")
-		// 进行文件夹的生成
-		err := dir.Generate(outputDir)
-		if err != nil {
-			return fmt.Errorf("write route error: %w", err)
-		}
-		filePath := filepath.Join(outputDir, "multipath.txt")
-		// 创建写入文件
-		var lirRouteFile *os.File
-		lirRouteFile, err = os.Create(filePath)
-		defer func() {
-			closeErr := lirRouteFile.Close()
-			if err == nil {
-				err = closeErr
-			}
-		}()
-		if err != nil {
-			return fmt.Errorf("write route error: %w", err)
-		}
-		// 进行实际的写入
-		_, err = lirRouteFile.WriteString(strings.Join(finalResult, "\n"))
-		if err != nil {
-			return fmt.Errorf("write route failed: %v", err)
-		}
-	}
-
-	// 将存在多少的路径进行写入
-	for _, abstractNode := range t.AllAbstractNodes {
-		normalNode, _ := abstractNode.GetNormalNodeFromAbstractNode()
-		filePath := filepath.Join(simulationDir, normalNode.ContainerName, "num_of_paths.txt")
-		_ = file.WriteStringIntoFile(filePath, fmt.Sprintf("%d", len(paths)))
-	}
-
-	// ----------------------------------------------------------------------------------------------------
-
-	// 中间节点出接口配置
-	// ----------------------------------------------------------------------------------------------------
-	for _, singleNode := range nameToNodeMapping {
-		intermediateAllUniqueLinkIdentifiers := map[int]struct{}{}
-		// 进行所有的 path 的遍历
-		for _, path := range paths {
-			for index := 0; index < len(path.NodeList); index++ {
-				if index != (len(path.NodeList) - 1) {
-					nextNodeIndex := index + 1
-					sourceNode := path.NodeList[index]
-					targetNode := path.NodeList[nextNodeIndex]
-					sourceNodeName := sourceNode.NodeName
-					targetNodeName := targetNode.NodeName
-					if sourceNodeName == singleNode.NodeName {
-						if abstractLink, ok := t.AllLinksMap[sourceNodeName][targetNodeName]; ok {
-							if _, ok = intermediateAllUniqueLinkIdentifiers[abstractLink.SourceInterface.LinkIdentifier]; !ok {
-								intermediateAllUniqueLinkIdentifiers[abstractLink.SourceInterface.LinkIdentifier] = struct{}{}
-							}
-						} else if abstractLink, ok = t.AllLinksMap[targetNodeName][sourceNodeName]; ok {
-							if _, ok = intermediateAllUniqueLinkIdentifiers[abstractLink.TargetInterface.LinkIdentifier]; !ok {
-								intermediateAllUniqueLinkIdentifiers[abstractLink.TargetInterface.LinkIdentifier] = struct{}{}
-							}
-						} else {
-							fmt.Printf("cannot find link identifier\n")
-						}
-					}
-				}
-			}
-		}
-
-		if len(intermediateAllUniqueLinkIdentifiers) > 0 {
-			// 构建 link identifier string
-			linkIdentifiersString := fmt.Sprintf("%d,%d,", destinationIndex, len(intermediateAllUniqueLinkIdentifiers))
-			count := 0
-			for linkIdentifier, _ := range intermediateAllUniqueLinkIdentifiers {
-				if count != (len(intermediateAllUniqueLinkIdentifiers) - 1) {
-					linkIdentifiersString += fmt.Sprintf("%d,", linkIdentifier)
-				} else {
-					linkIdentifiersString += fmt.Sprintf("%d", linkIdentifier)
-				}
-				count += 1
-			}
-
-			// 将 uniqueLinkIdentifiersMapping 写入
-			nodeDir := filepath.Join(simulationDir, singleNode.NodeName)
-			intermediateMultipathOutputLinkIdentifiers := filepath.Join(nodeDir, "multipath_output_link_identifiers.txt")
-			fmt.Println("write string into file", intermediateMultipathOutputLinkIdentifiers)
-			err := file.WriteStringIntoFile(intermediateMultipathOutputLinkIdentifiers, linkIdentifiersString)
-			if err != nil {
-				return fmt.Errorf("cannot write string into file: %v", err)
-			}
-		}
-	}
-	// ----------------------------------------------------------------------------------------------------
-
-	t.topologyInitSteps[GenerateMultipathSelirPathsAndOutputLinkIdentifiers] = struct{}{}
+	topologyLogger.Debugf("generate chainmaker id to name mapping")
 	return nil
 }

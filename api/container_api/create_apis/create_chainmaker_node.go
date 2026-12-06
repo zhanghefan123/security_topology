@@ -6,15 +6,16 @@ import (
 	"github.com/docker/docker/api/types/container"
 	docker "github.com/docker/docker/client"
 	"github.com/docker/go-connections/nat"
-	"path"
 	"path/filepath"
+	"strconv"
 	"zhanghefan123/security_topology/configs"
 	"zhanghefan123/security_topology/modules/entities/real_entities/nodes"
 	"zhanghefan123/security_topology/modules/entities/types"
+	"zhanghefan123/security_topology/modules/nodeconfig"
 )
 
 // CreateChainMakerNode 创建长安链容器
-func CreateChainMakerNode(client *docker.Client, chainMakerNode *nodes.ChainmakerNode, graphNodeId int) error {
+func CreateChainMakerNode(ctx context.Context, client *docker.Client, chainMakerNode *nodes.ChainmakerNode, graphNodeId int) error {
 	// 1. 检查状态
 	if chainMakerNode.Status != types.NetworkNodeStatus_Logic {
 		return fmt.Errorf("consensus node not in logic status cannot create")
@@ -45,29 +46,65 @@ func CreateChainMakerNode(client *docker.Client, chainMakerNode *nodes.Chainmake
 	simulationDir := configs.TopConfiguration.PathConfig.ConfigGeneratePath
 	nodeDir := filepath.Join(simulationDir, chainMakerNode.ContainerName)
 	enableFrr := configs.TopConfiguration.StartTopologyParams.NetworkConfig.EnableFrr
-	absOfMultiNode := path.Join(configs.TopConfiguration.PathConfig.ChainmakerGoProjectPath, "scripts/docker/multi_node")
+	run := configs.TopConfiguration.StartTopologyParams.ChainMakerRuntime
+	if err := run.RequireReady(); err != nil {
+		return err
+	}
+	runNode, err := run.Node(chainMakerNode.Id)
+	if err != nil {
+		return err
+	}
 	webPort := configs.TopConfiguration.StartTopologyParams.ServicesConfig.WebConfig.StartPort + graphNodeId
 	blockchainConfig := configs.TopConfiguration.StartTopologyParams.BlockChainParams
+	// Only an explicit P2P carrier selection enables the unified network process.
+	selection := configs.TopConfiguration.StartTopologyParams.NetworkConfig.Protocols
+	nativeP2P := selection.UsesNativeChainMakerP2P()
+	controlPort := 0
+	if nativeP2P {
+		if chainMakerNode.Config == nil || chainMakerNode.Config.Node["chainmaker_p2p"] != selection.ChainMakerP2P {
+			return fmt.Errorf("ChainMaker %s node configuration is missing or inconsistent", selection.ChainMakerP2P)
+		}
+		controlPort, err = nodeconfig.TrafficControlPort(chainMakerNode.Config)
+		if err != nil {
+			return fmt.Errorf("ChainMaker traffic control port: %w", err)
+		}
+		if controlPort == 0 {
+			return fmt.Errorf("ChainMaker traffic control service is not configured")
+		}
+		if controlPort == webPort || controlPort == chainMakerConfig.RpcStartPort+chainMakerNode.Id-1 ||
+			controlPort == chainMakerConfig.P2pStartPort+chainMakerNode.Id-1 {
+			return fmt.Errorf("ChainMaker network control port collides with an application port")
+		}
+		p2pPort := chainMakerConfig.P2pStartPort + chainMakerNode.Id - 1
+		if p2pPort == webPort || p2pPort == chainMakerConfig.RpcStartPort+chainMakerNode.Id-1 {
+			return fmt.Errorf("ChainMaker P2P port collides with RPC or Web port")
+		}
+		if err := writeNodeConfig(nodeDir, chainMakerNode.Config); err != nil {
+			return err
+		}
+		enableFrr = false // The unified network worker owns FRR; Zeusnet must not start it twice.
+	}
 
 	// 4. 创建容器卷映射
 	volumes := []string{
 		fmt.Sprintf("%s:%s", nodeDir, fmt.Sprintf("/configuration/%s", chainMakerNode.ContainerName)),
 
 		fmt.Sprintf("%s:%s",
-			fmt.Sprintf("%s/config/node%d", absOfMultiNode, chainMakerNode.Id),
+			runNode.Config,
 			fmt.Sprintf("/chainmaker-go/config/wx-org%d.chainmaker.org", chainMakerNode.Id)),
 
 		fmt.Sprintf("%s:%s",
-			fmt.Sprintf("%s/data/data%d", absOfMultiNode, chainMakerNode.Id),
+			runNode.Data,
 			"/chainmaker-go/data"),
 
 		fmt.Sprintf("%s:%s",
-			fmt.Sprintf("%s/log/log%d", absOfMultiNode, chainMakerNode.Id),
+			runNode.Log,
 			"/chainmaker-go/log"),
 	}
 
 	// 5. 配置环境变量
 	envs := []string{
+		"ENABLE_NODE_TELEMETRY=false",
 		fmt.Sprintf("%s=%d", "NODE_ID", chainMakerNode.Id),
 		fmt.Sprintf("%s=%s", "CONTAINER_NAME", chainMakerNode.ContainerName),
 		fmt.Sprintf("%s=%t", "ENABLE_FRR", enableFrr),
@@ -77,9 +114,6 @@ func CreateChainMakerNode(client *docker.Client, chainMakerNode *nodes.Chainmake
 		fmt.Sprintf("%s=%t", "ENABLE_DEFENCE", chainMakerConfig.EnableDefence),
 		fmt.Sprintf("%s=%d", "CHECK_DDOS_PERIOD", chainMakerConfig.CheckDdosPeriod),
 		fmt.Sprintf("%s=%d", "BLOCKS_PER_PROPOSER", chainMakerConfig.BlocksPerProposer),
-		fmt.Sprintf("%s=%d", "TIMEOUT_PROPOSE", chainMakerConfig.TimeoutPropose),
-		fmt.Sprintf("%s=%d", "TIMEOUT_PROPOSE_OPTIMAL", chainMakerConfig.TimeoutProposeOptimal),
-		fmt.Sprintf("%s=%t", "PROPOSE_OPTIMAL", chainMakerConfig.ProposeOptimal),
 		fmt.Sprintf("%s=%s", "ETCD_LISTEN_ADDR", configs.TopConfiguration.BackendServiceConfig.LocalNetworkAddress),
 		fmt.Sprintf("%s=%d", "ETCD_LISTEN_PORT", configs.TopConfiguration.StartTopologyParams.ServicesConfig.EtcdConfig.ClientPort),
 		fmt.Sprintf("%s=%d", "WEB_SERVER_LISTEN_PORT", webPort),
@@ -90,7 +124,9 @@ func CreateChainMakerNode(client *docker.Client, chainMakerNode *nodes.Chainmake
 		fmt.Sprintf("%s=%t", "ENABLE_BLACKLIST", configs.TopConfiguration.StartTopologyParams.BlockChainParams.ChainMakerParams.EnableBlackList),
 		//fmt.Sprintf("%s=%d", "CHAINMAKER_NODE_COUNT", len(topology.TopologyInstance.ChainmakerNodes)),
 	}
-	fmt.Printf("propose optimal == %v\n", chainMakerConfig.ProposeOptimal)
+	if nativeP2P {
+		envs = append(envs, "NODE_ROLE=chainmaker", "NODE_CONFIG_PATH=/configuration/"+chainMakerNode.ContainerName+"/"+nodeconfig.FileName)
+	}
 
 	// 6. 资源限制
 	/*
@@ -115,19 +151,25 @@ func CreateChainMakerNode(client *docker.Client, chainMakerNode *nodes.Chainmake
 		rpcPort: []nat.PortBinding{
 			{
 				HostIP:   "0.0.0.0",
-				HostPort: string(rpcPort),
+				HostPort: rpcPort.Port(),
 			},
 		},
 		webServerPort: []nat.PortBinding{
 			{
 				HostIP:   "0.0.0.0",
-				HostPort: string(webServerPort),
+				HostPort: webServerPort.Port(),
 			},
 		},
+	}
+	if nativeP2P {
+		port := nat.Port(fmt.Sprintf("%d/tcp", controlPort))
+		exposedPorts[port] = struct{}{}
+		portBindings[port] = []nat.PortBinding{{HostIP: "0.0.0.0", HostPort: strconv.Itoa(controlPort)}}
 	}
 
 	// 8. 创建容器配置
 	containerConfig := &container.Config{
+		Labels:       map[string]string{"security_topology.chainmaker.run_id": run.ID, "security_topology.chainmaker.run_dir": run.Root},
 		Image:        configs.TopConfiguration.StartTopologyParams.ImagesConfig.ChainMakerNodeImageName,
 		Tty:          true,
 		Env:          envs,
@@ -138,6 +180,12 @@ func CreateChainMakerNode(client *docker.Client, chainMakerNode *nodes.Chainmake
 			"-c",
 			fmt.Sprintf("../config/wx-org%d.chainmaker.org/chainmaker.yml", chainMakerNode.Id),
 		},
+	}
+	if nativeP2P {
+		stopTimeout := 60
+		containerConfig.StopTimeout = &stopTimeout
+		// 显式要求新入口，旧镜像缺少运行时时直接失败，不能悄悄启动普通 IP 业务。
+		containerConfig.Entrypoint = []string{"python", "/lir_node/chainmaker_start.py"}
 	}
 
 	// 8. hostConfig
@@ -152,14 +200,7 @@ func CreateChainMakerNode(client *docker.Client, chainMakerNode *nodes.Chainmake
 	}
 
 	// 9. 进行容器的创建
-	response, err := client.ContainerCreate(
-		context.Background(),
-		containerConfig,
-		hostConfig,
-		nil,
-		nil,
-		chainMakerNode.ContainerName,
-	)
+	response, err := createContainer(ctx, client, containerConfig, hostConfig, chainMakerNode.ContainerName)
 	if err != nil {
 		return fmt.Errorf("create consensus node failed %v", err)
 	}

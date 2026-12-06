@@ -22,6 +22,7 @@ type AbstractNode struct {
 
 // NewAbstractNode 创建新的抽象节点
 func NewAbstractNode(nodeType types.NetworkNodeType, actualNode interface{}, graphTmp *simple.DirectedGraph) *AbstractNode {
+	nodeType = types.NormalizeNodeType(nodeType)
 	// 进行图节点的创建
 	var graphNode graph.Node
 	// 可能存在 graphTmp 为空的情况 (比如 etcd_service 或者 position_service)
@@ -47,10 +48,10 @@ func NewAbstractNode(nodeType types.NetworkNodeType, actualNode interface{}, gra
 
 // GetNormalNodeFromAbstractNode 从抽象节点之中进行普通节点的获取
 func (abstractNode *AbstractNode) GetNormalNodeFromAbstractNode() (*normal_node.NormalNode, error) {
-	switch abstractNode.Type {
-	case types.NetworkNodeType_NormalSatellite:
-		if normalSat, ok := abstractNode.ActualNode.(*satellites.NormalSatellite); ok {
-			return normalSat.NormalNode, nil
+	switch types.NormalizeNodeType(abstractNode.Type) {
+	case types.NetworkNodeType_Satellite:
+		if satellite, ok := abstractNode.ActualNode.(*satellites.Satellite); ok {
+			return satellite.NormalNode, nil
 		}
 	case types.NetworkNodeType_GroundStation:
 		if groundStation, ok := abstractNode.ActualNode.(*ground_station.GroundStation); ok {
@@ -68,14 +69,6 @@ func (abstractNode *AbstractNode) GetNormalNodeFromAbstractNode() (*normal_node.
 		if routerTmp, ok := abstractNode.ActualNode.(*nodes.Router); ok {
 			return routerTmp.NormalNode, nil
 		}
-	case types.NetworkNodeType_NormalNode:
-		if normalNode, ok := abstractNode.ActualNode.(*normal_node.NormalNode); ok {
-			return normalNode, nil
-		}
-	case types.NetworkNodeType_ConsensusNode:
-		if consensusNode, ok := abstractNode.ActualNode.(*nodes.ConsensusNode); ok {
-			return consensusNode.NormalNode, nil
-		}
 	case types.NetworkNodeType_ChainMakerNode:
 		if chainMakerNode, ok := abstractNode.ActualNode.(*nodes.ChainmakerNode); ok {
 			return chainMakerNode.NormalNode, nil
@@ -88,14 +81,6 @@ func (abstractNode *AbstractNode) GetNormalNodeFromAbstractNode() (*normal_node.
 		if fiscoBcosNode, ok := abstractNode.ActualNode.(*nodes.FiscoBcosNode); ok {
 			return fiscoBcosNode.NormalNode, nil
 		}
-	case types.NetworkNodeType_LirNode:
-		if lirNode, ok := abstractNode.ActualNode.(*nodes.LiRNode); ok {
-			return lirNode.NormalNode, nil
-		}
-	case types.NetworkNodeType_Entrance:
-		if entrance, ok := abstractNode.ActualNode.(*nodes.Entrance); ok {
-			return entrance.NormalNode, nil
-		}
 	case types.NetworkNodeType_FabricPeerNode:
 		if fabricPeerNode, ok := abstractNode.ActualNode.(*nodes.FabricPeerNode); ok {
 			return fabricPeerNode.NormalNode, nil
@@ -103,10 +88,6 @@ func (abstractNode *AbstractNode) GetNormalNodeFromAbstractNode() (*normal_node.
 	case types.NetworkNodeType_FabricOrderNode:
 		if fabricOrderNode, ok := abstractNode.ActualNode.(*nodes.FabricOrderNode); ok {
 			return fabricOrderNode.NormalNode, nil
-		}
-	case types.NetworkNodeType_LiRSatellite:
-		if lirSatelliteNode, ok := abstractNode.ActualNode.(*satellites.LiRSatellite); ok {
-			return lirSatelliteNode.NormalNode, nil
 		}
 	}
 

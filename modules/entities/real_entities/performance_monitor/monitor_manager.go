@@ -13,6 +13,7 @@ var (
 )
 
 type MonitorManager struct {
+	RecordNodeMetrics        bool // Set before workers start; ChainMaker uses on-demand snapshots.
 	EtcdClient               *clientv3.Client
 	ServiceContext           context.Context    // 服务上下文
 	serviceContextCancelFunc context.CancelFunc // 服务上下文的取消函数

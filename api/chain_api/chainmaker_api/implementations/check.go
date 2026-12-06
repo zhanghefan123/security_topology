@@ -7,6 +7,9 @@ import (
 )
 
 func CheckProposalRequestResp(resp *common.TxResponse, needContractResult bool) error {
+	if resp == nil {
+		return fmt.Errorf("transaction response is nil")
+	}
 	if resp.Code != common.TxStatusCode_SUCCESS {
 		if resp.Message == "" {
 			if resp.ContractResult != nil && resp.ContractResult.Code != 0 && resp.ContractResult.Message != "" {

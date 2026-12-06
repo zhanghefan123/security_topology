@@ -31,10 +31,6 @@ func (simAbstractNode *SimAbstractNode) GetSimNodeBaseFromAbstract() (*SimNodeBa
 		if endHost, ok := simAbstractNode.ActualNode.(*SimEndHost); ok {
 			return endHost.SimNodeBase, nil
 		}
-	case types.SimNetworkNodeType_NormalRouter:
-		if simNormalRouter, ok := simAbstractNode.ActualNode.(*SimNormalRouter); ok {
-			return simNormalRouter.SimNodeBase, nil
-		}
 	case types.SimNetworkNodeType_PathValidationRouter:
 		if simPathValidationRouter, ok := simAbstractNode.ActualNode.(*SimPathValidationRouter); ok {
 			return simPathValidationRouter.SimNodeBase, nil

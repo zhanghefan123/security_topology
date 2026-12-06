@@ -1,7 +1,0 @@
-node_modules/
-dist/
-coverage/
-*.tgz
-src/protos/
-apidocs/
-sbom.json

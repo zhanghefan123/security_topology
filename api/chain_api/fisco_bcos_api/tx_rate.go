@@ -1,84 +1,37 @@
 package fisco_bcos_api
 
 import (
+	"context"
 	"fmt"
 	"github.com/FISCO-BCOS/go-sdk/v3/types"
-	"sync/atomic"
-	"time"
-	"zhanghefan123/security_topology/api/chain_api/rate_recorder"
+	"zhanghefan123/security_topology/api/chain_api/benchmark/driver"
 )
 
-func StartTxRateTestCoreAsync(coroutineCount int) error {
-	helloWorldSession, err := CreateSessionAndDeploySmartContract()
-	if err != nil {
-		return fmt.Errorf("create session and deploy smart contract")
+func (d *Driver) Invoke(ctx context.Context, value string) driver.Result {
+	if err := ctx.Err(); err != nil {
+		return driver.Result{Outcome: driver.Unknown, Error: err.Error()}
 	}
-	var txCount atomic.Uint64 // 当前的合约执行次数
-	for i := 0; i < coroutineCount; i++ {
-		rate_recorder.TxRateRecorderInstance.WaitGroup.Add(1)
-		go func() {
-			defer rate_recorder.TxRateRecorderInstance.WaitGroup.Done()
-			currentCorountineTxCount := 0
-			now := time.Now()
-			for {
-				select {
-				case <-rate_recorder.TxRateRecorderInstance.StopQueue:
-					return
-				default:
-					currentCorountineTxCount++
-					assetId := fmt.Sprintf("asset-%d-%d-%d", i, now.Unix()*1e3+int64(now.Nanosecond())/1e6, currentCorountineTxCount)
-
-					// 应该是内部的 batch 时间特别的长 --> 接近1s, 导致同步的机制无法及时进行处理
-					_, err := helloWorldSession.AsyncSet(func(receipt *types.Receipt, err error) {
-						// 这个函数是设置的回调函数
-						if err != nil {
-							fmt.Printf("async set finish error: %v", err)
-						} else {
-							txCount.Add(1)
-						}
-					}, assetId)
-
-					if err != nil {
-						fmt.Printf("async set start error: %v\n", err)
-						return
-					}
-					time.Sleep(time.Millisecond * 1)
-				}
-			}
-		}()
+	// Each worker owns its options; do not mutate shared session contexts.
+	session := *d.session
+	session.TransactOpts.Context = ctx
+	_, _, receipt, err := session.Set(value)
+	result := driver.Result{Outcome: driver.Unknown}
+	if receipt != nil {
+		result.TxID = receipt.TransactionHash
+		if receipt.Status != types.Success {
+			result.Outcome = driver.Failed
+			result.Error = fmt.Sprintf("FISCO receipt status %d: %s", receipt.Status, receipt.Message)
+			return result
+		}
 	}
-	return nil
-}
-
-func StartTxRateTestCore(coroutineCount int) error {
-	helloWorldSession, err := CreateSessionAndDeploySmartContract()
-	if err != nil {
-		return fmt.Errorf("create session and deploy smart contract")
+	if err != nil && receipt == nil {
+		result.Error = err.Error()
+		return result
 	}
-	for i := 0; i < coroutineCount; i++ {
-		rate_recorder.TxRateRecorderInstance.WaitGroup.Add(1)
-		go func() {
-			defer rate_recorder.TxRateRecorderInstance.WaitGroup.Done()
-			currentCorountineTxCount := 0
-			now := time.Now()
-			for {
-				select {
-				case <-rate_recorder.TxRateRecorderInstance.StopQueue:
-					return
-				default:
-					currentCorountineTxCount++
-					assetId := fmt.Sprintf("asset-%d-%d-%d", i, now.Unix()*1e3+int64(now.Nanosecond())/1e6, currentCorountineTxCount)
-					// 应该是内部的 batch 时间特别的长 --> 接近1s, 导致同步的机制无法及时进行处理
-					_, err, _, _ := helloWorldSession.Set(assetId)
-					if err != nil {
-						fmt.Printf("async set start error: %v\n", err)
-						return
-					}
-					rate_recorder.TxRateRecorderInstance.TxCount.Add(1)
-					time.Sleep(time.Millisecond * 50)
-				}
-			}
-		}()
+	if receipt == nil {
+		result.Error = "FISCO returned no receipt"
+		return result
 	}
-	return nil
+	result.Outcome = driver.Succeeded
+	return result
 }

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"zhanghefan123/security_topology/utils/dir"
-	"zhanghefan123/security_topology/utils/file"
+
+	fsutil "zhanghefan123/security_topology/utils/fs"
 )
 
 type DescriptionAndData struct {
@@ -16,7 +16,7 @@ type DescriptionAndData struct {
 // GetStatistics get simulator statistics after the end of simulation
 func (s *Simulator) GetStatistics(destinationDir string) error {
 	// judge if the destination directory exists, if not, create it
-	if !dir.IsDirExists(destinationDir) {
+	if !fsutil.IsDirExists(destinationDir) {
 		err := os.MkdirAll(destinationDir, os.ModePerm)
 		if err != nil {
 			return fmt.Errorf("create dir failed due to: %v", err)
@@ -89,7 +89,7 @@ func (s *Simulator) writeStatisticsToFile(destinationDir, filename string, descA
 	for _, descAndData := range descAndDatas {
 		finalString += fmt.Sprintf("%s:%s\n", descAndData.Description, descAndData.Datas)
 	}
-	err := file.WriteStringIntoFile(filepath.Join(destinationDir, filename), finalString)
+	err := fsutil.WriteStringIntoFile(filepath.Join(destinationDir, filename), finalString)
 	if err != nil {
 		return fmt.Errorf("failed to write %s into file: %v", filename, err)
 	}
@@ -99,7 +99,7 @@ func (s *Simulator) writeStatisticsToFile(destinationDir, filename string, descA
 // GetPvLinksLegalRatios 获取每条 directed pv link 在每个 epoch 的 legal ratio
 func (s *Simulator) GetPvLinksLegalRatios(destinationDir string) error {
 	resultList := make([]DescriptionAndData, 0)
-	for _, absLink := range s.SimGraph.SimDirectedAbsLinks {
+	for _, absLink := range s.SimGraph.Edges {
 		descAndData := DescriptionAndData{
 			Description: absLink.Description,
 			Datas:       s.formatFloatSlice(absLink.LegalRatios),
@@ -111,7 +111,7 @@ func (s *Simulator) GetPvLinksLegalRatios(destinationDir string) error {
 
 func (s *Simulator) GetPvLinksIllegalRatios(destinationDir string) error {
 	resultList := make([]DescriptionAndData, 0)
-	for _, absLink := range s.SimGraph.SimDirectedAbsLinks {
+	for _, absLink := range s.SimGraph.Edges {
 		descAndData := DescriptionAndData{
 			Description: absLink.Description,
 			Datas:       s.formatFloatSlice(absLink.IllegalRatios),
@@ -124,7 +124,7 @@ func (s *Simulator) GetPvLinksIllegalRatios(destinationDir string) error {
 // GetPvLinksGains 获取每条 directed pv link 在每个 epoch 的 gains
 func (s *Simulator) GetPvLinksGains(destinationDir string) error {
 	resultList := make([]DescriptionAndData, 0)
-	for _, pvLink := range s.SimGraph.SimDirectedAbsLinks {
+	for _, pvLink := range s.SimGraph.Edges {
 		descAndData := DescriptionAndData{
 			Description: pvLink.Description,
 			Datas:       s.formatFloatSlice(pvLink.RectifiedGains),
@@ -137,7 +137,7 @@ func (s *Simulator) GetPvLinksGains(destinationDir string) error {
 // GetPvLinksWeights 获取每条 directed pv link 在每个 epoch 的 weights
 func (s *Simulator) GetPvLinksWeights(destinationDir string) error {
 	resultList := make([]DescriptionAndData, 0)
-	for _, pvLink := range s.SimGraph.SimDirectedAbsLinks {
+	for _, pvLink := range s.SimGraph.Edges {
 		descAndData := DescriptionAndData{
 			Description: pvLink.Description,
 			Datas:       s.formatFloatSlice(pvLink.Weights),
@@ -150,7 +150,7 @@ func (s *Simulator) GetPvLinksWeights(destinationDir string) error {
 // GetPvLinksExploreProbabilities 获取每条 directed pv link 在每个 epoch 的 explore probability
 func (s *Simulator) GetPvLinksExploreProbabilities(destinationDir string) error {
 	resultList := make([]DescriptionAndData, 0)
-	for _, pvLink := range s.SimGraph.SimDirectedAbsLinks {
+	for _, pvLink := range s.SimGraph.Edges {
 		descAndData := DescriptionAndData{
 			Description: pvLink.Description,
 			Datas:       s.formatFloatSlice(pvLink.ExploreProbabilities),

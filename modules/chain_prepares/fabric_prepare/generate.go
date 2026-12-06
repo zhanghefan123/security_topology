@@ -51,7 +51,7 @@ func (p *FabricPrepare) Generate() error {
 // InitializePathMap 进行 path mapping 的初始化
 func (p *FabricPrepare) InitializePathMap() error {
 	if _, ok := p.generateSteps[InitializePathMap]; ok {
-		fabricPrepareWorkLogger.Infof("already initialize path mapping")
+		fabricPrepareWorkLogger.Debugf("already initialize path mapping")
 		return nil
 	}
 
@@ -69,7 +69,7 @@ func (p *FabricPrepare) InitializePathMap() error {
 	p.pathMapping[PeerOrgCryptoNew] = path.Join(fabricNetworkPath, "organizations/cryptogen")                               // 凭证输出位置
 	p.pathMapping[organizationsPath] = path.Join(fabricNetworkPath, "organizations")                                        // 组织文件夹位置
 
-	fabricPrepareWorkLogger.Infof("successfully initialize path mapping")
+	fabricPrepareWorkLogger.Debugf("successfully initialize path mapping")
 
 	p.generateSteps[InitializePathMap] = struct{}{}
 	return nil
@@ -77,7 +77,6 @@ func (p *FabricPrepare) InitializePathMap() error {
 
 // generateSteps 按步骤进行初始化
 func (p *FabricPrepare) generatePrepareSteps(generateSteps []map[string]GenerateFunction) (err error) {
-	fmt.Println()
 	moduleNum := len(generateSteps)
 	for idx, initStep := range generateSteps {
 		for name, generateFunc := range initStep {
@@ -87,7 +86,6 @@ func (p *FabricPrepare) generatePrepareSteps(generateSteps []map[string]Generate
 			fabricPrepareWorkLogger.Infof("Generate STEP (%d/%d) => init step [%s] success)", idx+1, moduleNum, name)
 		}
 	}
-	fmt.Println()
 	return
 }
 
@@ -195,7 +193,8 @@ func (p *FabricPrepare) GenerateGenesisBlockConfigYml() (err error) {
 	}
 
 	// 提示成功
-	fabricPrepareWorkLogger.Infof("Successfully updated the YAML and saved to %s\n", outputFile)
+	p.generateSteps[GenerateGenesisBlockConfigYml] = struct{}{}
+	fabricPrepareWorkLogger.Debugf("Successfully updated the YAML and saved to %s\n", outputFile)
 	return nil
 }
 
@@ -238,10 +237,11 @@ func (p *FabricPrepare) GenerateOrdererOrgCryptoYml() (err error) {
 			_, _ = fmt.Fprintf(file, "          - localhost\n")
 			// _,_ = fmt.Fprintf(file, "          - %s\n", p.ipv4AddressesOrderer[i-1])
 		}
-		fabricPrepareWorkLogger.Infof("Successfully updated the YAML and saved to %s\n", outputFile)
+		fabricPrepareWorkLogger.Debugf("Successfully updated the YAML and saved to %s\n", outputFile)
 	} else {
-		fabricPrepareWorkLogger.Infof("No YAML need to be generated for fabric order nodes")
+		fabricPrepareWorkLogger.Debugf("No YAML need to be generated for fabric order nodes")
 	}
+	p.generateSteps[GenerateOrdererOrgCryptoYml] = struct{}{}
 	return nil
 }
 
@@ -282,9 +282,10 @@ func (p *FabricPrepare) GeneratePeerOrgCryptoYml() (err error) {
 		if err != nil {
 			return fmt.Errorf("failed to close file: %v", err)
 		}
-		fabricPrepareWorkLogger.Infof("Successfully updated the YAML and saved to %s\n", outputFile)
+		fabricPrepareWorkLogger.Debugf("Successfully updated the YAML and saved to %s\n", outputFile)
 	}
 
+	p.generateSteps[GeneratePeerOrgCryptoYml] = struct{}{}
 	return nil
 }
 
@@ -297,34 +298,29 @@ func (p *FabricPrepare) InvokeCryptogenTool() error {
 	ordererNum := p.fabricOrdererNodeCount
 	peerNum := p.fabricPeerNodeCount
 	configFile := p.pathMapping[OrdererOrgCryptoNew]
-	fmt.Println("invoke cryptogen tool")
+	fabricPrepareWorkLogger.Debug("invoke cryptogen tool")
 	if ordererNum != 0 {
-		//fmt.Println("generate orderer msp")
 		cmd := exec.Command(p.pathMapping[FabricBinCryptogen], "generate", "--config", configFile, "--output", p.pathMapping[organizationsPath])
-		_, err := cmd.CombinedOutput()
+		output, err := cmd.CombinedOutput()
 		if err != nil {
-			fmt.Println("cannot generate orderer msp")
-			fabricPrepareWorkLogger.Errorf("can not generate orderer msp")
+			return fmt.Errorf("generate orderer msp: %w (output: %s)", err, output)
 		}
 	}
-	fabricPrepareWorkLogger.Infof("Successfully generate orderer msp")
+	fabricPrepareWorkLogger.Debugf("Successfully generate orderer msp")
 	for i := 1; i <= peerNum; i++ {
-		//fmt.Println("generate peer msp")
 		configFile = path.Join(p.pathMapping[PeerOrgCryptoNew], fmt.Sprintf("crypto-config-org%d.yaml", i))
-		fmt.Printf("%s generate --config %s --output %s", p.pathMapping[FabricBinCryptogen], configFile, p.pathMapping[organizationsPath])
 		cmd := exec.Command(p.pathMapping[FabricBinCryptogen], "generate", "--config", configFile, "--output", p.pathMapping[organizationsPath])
-		_, err := cmd.CombinedOutput()
+		output, err := cmd.CombinedOutput()
 		if err != nil {
-			fmt.Println("cannot generate peer msp")
-			fabricPrepareWorkLogger.Errorf("can not generate peer msp")
+			return fmt.Errorf("generate peer msp (org %d): %w (output: %s)", i, err, output)
 		}
 	}
 	// 将 organizations 下面的文件全部变为支持所有权限的
-	fmt.Printf("p.pathMapping[organizationsPath]:%s\n", p.pathMapping[organizationsPath])
 	err := setPermissions(p.pathMapping[organizationsPath], 0777)
 	if err != nil {
-		fabricPrepareWorkLogger.Errorf("Error changing permissions: %s", err)
+		return fmt.Errorf("change organizations permissions: %w", err)
 	}
+	p.generateSteps[InvokeCryptogenTool] = struct{}{}
 	return nil
 }
 

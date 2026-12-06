@@ -5,12 +5,12 @@ func BlackListCount(pm *PerformanceMonitor) {
 	blackListCountRecorder := BlackListCountRecorder
 	MutexForBlackListCountRecorder.Lock()
 	countList := blackListCountRecorder[pm.NormalNode.ContainerName]
-	MutexForBlackListCountRecorder.Unlock()
 	if len(countList) == 0 {
 		blackListCount = 0
 	} else {
 		blackListCount = int(countList[len(countList)-1].BlackListCount)
 	}
+	MutexForBlackListCountRecorder.Unlock()
 
 	if len(pm.BlackListCountList) == pm.FixedLength {
 		pm.BlackListCountList = pm.BlackListCountList[1:]

@@ -53,9 +53,6 @@ func InstanceCpuAndMemoryRatio(pm *PerformanceMonitor) (err error) {
 	}
 	memoryMBytes := memoryBytes / 1024 / 1024
 	// ---------------------------------------------------------------------------------------------
-	if err != nil {
-		return fmt.Errorf("cannot get host resources: %w", err)
-	}
 
 	// 更新 CPU 和 内存
 	// ---------------------------------------------------------------------------------------------
@@ -93,7 +90,11 @@ func ReadCpuUsage(cpuUsageFilePath string) (float64, error) {
 	if err != nil {
 		return -1, fmt.Errorf("cannot open cpu usage file: %w", err)
 	}
+	defer cpuUsageFile.Close()
 	contentInBytes, err := io.ReadAll(cpuUsageFile)
+	if err != nil {
+		return -1, fmt.Errorf("cannot read cpu usage file: %w", err)
+	}
 	allLines := strings.Split(string(contentInBytes), "\n")
 	for _, line := range allLines {
 		if strings.Contains(line, "usage_usec") {
@@ -114,7 +115,11 @@ func ReadMemoryUsage(memoryUsageFilePath string) (float64, error) {
 	if err != nil {
 		return -1, fmt.Errorf("cannot open memory usage file: %w", err)
 	}
+	defer memoryUsageFile.Close()
 	contentInBytes, err := io.ReadAll(memoryUsageFile)
+	if err != nil {
+		return -1, fmt.Errorf("cannot read memory usage file: %w", err)
+	}
 	resultInteger, err := strconv.Atoi(strings.TrimRight(string(contentInBytes), "\n"))
 	if err != nil {
 		return -1, fmt.Errorf("cannot parse memory usage file: %w", err)

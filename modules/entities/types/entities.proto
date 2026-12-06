@@ -14,12 +14,15 @@ enum NetworkNodeType {
   EtcdService = 1;
   PositionService = 2;
   Router = 3;
-  NormalNode = 4;
-  ConsensusNode = 5;
+  reserved 4;
+  reserved "NormalNode";
+  reserved 5;
+  reserved "ConsensusNode";
   ChainMakerNode = 6;
   MaliciousNode = 7;
   LirNode = 8;
-  Entrance = 9;
+  reserved 9;
+  reserved "Entrance";
   GroundStation = 10;
   FabricPeerNode = 11;
   FabricOrderNode = 12;

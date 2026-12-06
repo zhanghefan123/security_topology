@@ -2,46 +2,57 @@ package topology
 
 import (
 	"fmt"
+	"path/filepath"
 	"zhanghefan123/security_topology/configs"
 	"zhanghefan123/security_topology/modules/entities/types"
-	"zhanghefan123/security_topology/utils/dir"
+	"zhanghefan123/security_topology/modules/nodeconfig"
 )
 
 // RemoveAndRegenerateMultipath 进行删除和重新生成
 func (t *Topology) RemoveAndRegenerateMultipath(selectedMultipathType int, multipathFileName string) error {
-	err := t.RemoveMultipathRelatedFiles()
+	err := t.ResetMultipathConfiguration()
 	if err != nil {
 		return fmt.Errorf("remove %w", err)
 	} else {
-		fmt.Printf("successfully remove multipath related files\n")
+		topologyLogger.Debugf("reset multipath configuration\n")
 	}
 	err = t.RegenerateMultipathFiles(selectedMultipathType, multipathFileName)
 	if err != nil {
 		return fmt.Errorf("regenerate %w", err)
 	} else {
-		fmt.Printf("regenerate multipath files \n")
+		topologyLogger.Debugf("regenerate multipath configuration \n")
+	}
+	for _, node := range t.AllAbstractNodes {
+		normalNode, err := node.GetNormalNodeFromAbstractNode()
+		if err != nil {
+			return err
+		}
+		if normalNode.Config == nil || normalNode.Config.Node["enable_path_validation"] != "true" {
+			continue
+		}
+		nodeDir := filepath.Join(configs.TopConfiguration.PathConfig.ConfigGeneratePath, normalNode.ContainerName)
+		if err := nodeconfig.Write(nodeDir, normalNode.Config); err != nil {
+			return fmt.Errorf("refresh config for %s: %w", normalNode.ContainerName, err)
+		}
 	}
 	return nil
 }
 
-// RemoveMultipathRelatedFiles 进行相关的文件的生成
-func (t *Topology) RemoveMultipathRelatedFiles() error {
-	simulationDir := configs.TopConfiguration.PathConfig.ConfigGeneratePath
-
-	fileNameList := []string{
-		"multipath_output_link_identifiers.txt",
-		"relationship.txt",
-		"num_of_paths.txt",
-		"intermediate_multipath_segments.txt",
-		"multipath_segments.txt",
-		"multipath.txt",
+// ResetMultipathConfiguration 清空内存中的多路径配置。
+func (t *Topology) ResetMultipathConfiguration() error {
+	for _, abstract := range t.AllAbstractNodes {
+		n, err := abstract.GetNormalNodeFromAbstractNode()
+		if err != nil {
+			return err
+		}
+		n.Config.ResetMultipath()
 	}
-
-	dir.DeleteFileListInDir(simulationDir, fileNameList)
+	delete(t.topologyInitSteps, GenerateAtlasSegmentsAndOutputLinkIdentifiers)
+	delete(t.topologyInitSteps, GenerateMultipathSelirPathsAndOutputLinkIdentifiers)
 	return nil
 }
 
-// RegenerateMultipathFiles 进行 multipath files 的重新生成
+// RegenerateMultipathFiles 重新生成内存中的多路径配置。
 func (t *Topology) RegenerateMultipathFiles(selectedMultipathType int, multipathFileName string) error {
 	if selectedMultipathType == int(types.MultipathRoutingType_MultipathSelir) {
 		configs.TopConfiguration.StartTopologyParams.PathValidationParams.MultipathConfig.MultipathRoutingType = selectedMultipathType
@@ -51,7 +62,7 @@ func (t *Topology) RegenerateMultipathFiles(selectedMultipathType int, multipath
 		if err != nil {
 			return fmt.Errorf("generate atlas error %w", err)
 		} else {
-			fmt.Printf("regenerate multipath files for multipath selir")
+			topologyLogger.Debugf("regenerate multipath configuration for multipath selir")
 		}
 		return nil
 	} else if selectedMultipathType == int(types.MultipathRoutingType_Atlas) {
@@ -62,7 +73,7 @@ func (t *Topology) RegenerateMultipathFiles(selectedMultipathType int, multipath
 		if err != nil {
 			return fmt.Errorf("generate multipath selir error %w", err)
 		} else {
-			fmt.Printf("regenerate multipath files for atlas")
+			topologyLogger.Debugf("regenerate multipath configuration for atlas")
 		}
 		return nil
 	} else {

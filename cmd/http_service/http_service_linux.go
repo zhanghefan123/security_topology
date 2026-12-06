@@ -9,6 +9,8 @@ import (
 	"zhanghefan123/security_topology/configs"
 	"zhanghefan123/security_topology/modules/logger"
 	"zhanghefan123/security_topology/services/http_server"
+	"zhanghefan123/security_topology/utils/mpls"
+	"zhanghefan123/security_topology/utils/network"
 )
 
 var (
@@ -21,9 +23,8 @@ func CreateHttpServiceCmd() *cobra.Command {
 		Use:   "http_service",
 		Short: "http_service",
 		Long:  "http_service",
-		Run: func(cmd *cobra.Command, args []string) {
-			cmdHttpServiceLogger.Infof("start http service")
-			core()
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return core()
 		},
 	}
 	tools.AttachFlags(httpServiceCmd, []string{tools.FlagNameOfExperimentNumber})
@@ -31,10 +32,23 @@ func CreateHttpServiceCmd() *cobra.Command {
 }
 
 // core http_service 命令的核心
-func core() {
-	router := http_server.InitRouter()
-	err := router.Run(fmt.Sprintf(":%s", configs.TopConfiguration.BackendServiceConfig.HttpListenPort))
-	if err != nil {
-		cmdHttpServiceLogger.Infof("start http service faild %v", err)
+func core() error {
+	// 仅 HTTP 服务启动时准备拓扑所需的内核参数；批跑启动后端时也会经过这里。
+	if err := mpls.EnsureMplsModules(); err != nil {
+		cmdHttpServiceLogger.Warn(err)
 	}
+	if err := network.EnsureHostNetworkDefaults(); err != nil {
+		cmdHttpServiceLogger.Warn(err)
+	} else {
+		cmdHttpServiceLogger.Info("host network configured: wmem_max=167772160 wmem_default=167772160 rmem_max=167772160 rmem_default=167772160 netdev_max_backlog=8192")
+	}
+
+	router := http_server.InitRouter()
+	address := fmt.Sprintf(":%s", configs.TopConfiguration.BackendServiceConfig.HttpListenPort)
+	cmdHttpServiceLogger.WithField("address", address).Info("starting HTTP service")
+	err := router.Run(address)
+	if err != nil {
+		return fmt.Errorf("HTTP service failed: %w", err)
+	}
+	return nil
 }

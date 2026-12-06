@@ -10,81 +10,14 @@ import (
 	"zhanghefan123/security_topology/configs"
 	"zhanghefan123/security_topology/modules/entities/real_entities/nodes"
 	"zhanghefan123/security_topology/modules/entities/types"
+	"zhanghefan123/security_topology/modules/logger"
 )
 
-// 构建的 bash 脚本
-/*
-#!/bin/bash
-SHELL_FOLDER=$(cd $(dirname $0);pwd)
-
-LOG_ERROR() {
-    content=${1}
-    echo -e "\033[31m[ERROR] ${content}\033[0m"
-}
-
-LOG_INFO() {
-    content=${1}
-    echo -e "\033[32m[INFO] ${content}\033[0m"
-}
-
-fisco_bcos=${SHELL_FOLDER}/../fisco-bcos
-export RUST_LOG=bcos_wasm=error
-cd ${SHELL_FOLDER}
-node=$(basename ${SHELL_FOLDER})
-node_pid=$(docker ps |grep ${SHELL_FOLDER//\//} | grep -v grep|awk '{print $1}')
-ulimit -n 1024
-#start monitor
-dirs=($(ls -l ${SHELL_FOLDER} | awk '/^d/ {print $NF}'))
-for dir in ${dirs[*]}
-do
-    if [[ -f "${SHELL_FOLDER}/${dir}/node.mtail" && -f "${SHELL_FOLDER}/${dir}/start_mtail_monitor.sh" ]];then
-        echo "try to start ${dir}"
-        bash ${SHELL_FOLDER}/${dir}/start_mtail_monitor.sh &
-    fi
-done
-
-
-if [ ! -z ${node_pid} ];then
-    kill -USR1 ${node_pid}
-    sleep 0.2
-    kill -USR2 ${node_pid}
-    sleep 0.2
-    echo " ${node} is running, container id is $node_pid."
-    exit 0
-else
-*/
-// 最主要的命令
-// docker run -d --rm --name ${SHELL_FOLDER//\//} -v ${SHELL_FOLDER}:/data --network=host -w=/data fiscoorg/fiscobcos:v3.12.1 -c config.ini -g config.genesis
-/*
-    sleep 1.5
-fi
-try_times=4
-i=0
-while [ $i -lt ${try_times} ]
-do
-    node_pid=$(docker ps |grep ${SHELL_FOLDER//\//} | grep -v grep|awk '{print $1}')
-    success_flag=success
-    if [[ ! -z ${node_pid} && ! -z "${success_flag}" ]];then
-        echo -e "\033[32m ${node} start successfully pid=${node_pid}\033[0m"
-        exit 0
-    fi
-    sleep 0.5
-    ((i=i+1))
-done
-echo -e "\033[31m  Exceed waiting time. Please try again to start ${node} \033[0m"
-tail -n20 $(docker inspect --format='{{.LogPath}}' ${SHELL_FOLDER//\//})
-
-*/
-
 // CreateFiscoBcosNode 创建 FiscoBcosNode 容器的代码
-func CreateFiscoBcosNode(client *docker.Client, fiscoBcosNode *nodes.FiscoBcosNode, graphNodeId int) error {
+func CreateFiscoBcosNode(ctx context.Context, client *docker.Client, fiscoBcosNode *nodes.FiscoBcosNode, graphNodeId int) error {
 	if fiscoBcosNode.Status != types.NetworkNodeStatus_Logic {
 		return fmt.Errorf("fisco bcos node not in logic status cannot create")
 	}
-
-	// 1 获取第一个接口
-	firstInterfaceName := fiscoBcosNode.Interfaces[0].IfName
-	firstInterfaceAddress := fiscoBcosNode.Interfaces[0].SourceIpv4Addr[:len(fiscoBcosNode.Interfaces[0].SourceIpv4Addr)-3]
 
 	// 2 创建 sysctls
 	sysctls := map[string]string{
@@ -119,50 +52,12 @@ func CreateFiscoBcosNode(client *docker.Client, fiscoBcosNode *nodes.FiscoBcosNo
 
 	// 4. 配置环境变量
 	enableFrr := configs.TopConfiguration.StartTopologyParams.NetworkConfig.EnableFrr
-	webPort := configs.TopConfiguration.StartTopologyParams.ServicesConfig.WebConfig.StartPort + graphNodeId
-	leaderPeriod := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.LeaderPeriod
-	consensusTimeoutMs := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.ConsensusTimeout
-	sealerWaitMs := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.SealWatiMs
-	allowedLaggingBehindBlocks := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.AllowedLaggingBehindBlocks
-	waterMarkLimit := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.WaterMarkLimit
-	minSealTime := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.MinSealTime
-	recursiveTrigger := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.RecursiveTrigger
-	fastTrigger := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.FastTrigger
-	largeInterval := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.LargeInterval
-	useModifiedRequestBlocks := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.UseModifiedRequestBlocks
-	enablePending := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.EnablePending
+	// Consensus settings are generated into /data/config.ini and config.genesis.
 	envs := []string{
-		// zhf 添加的环境变量
-		fmt.Sprintf("%s=%s", "FIRST_INTERFACE_NAME", firstInterfaceName),
-		fmt.Sprintf("%s=%s", "FIRST_INTERFACE_ADDR", firstInterfaceAddress),
-		fmt.Sprintf("%s=%d", "NODE_ID", fiscoBcosNode.Id),
-		fmt.Sprintf("%s=%s", "CONTAINER_NAME", fiscoBcosNode.ContainerName),
-		fmt.Sprintf("%s=%t", "ENABLE_FRR", enableFrr),
-		fmt.Sprintf("%s=%d", "WEB_SERVER_LISTEN_PORT", webPort),
-		fmt.Sprintf("%s=%d", "LEADER_PERIOD", leaderPeriod),
-		fmt.Sprintf("%s=%d", "CONSENSUS_TIMEOUT", consensusTimeoutMs),
-		fmt.Sprintf("%s=%d", "SEALER_WAIT_MS", sealerWaitMs),
-		fmt.Sprintf("%s=%d", "MIN_SEAL_TIME", minSealTime),
-		fmt.Sprintf("%s=%d", "ALLOWED_LAGGING_BEHIND_BLOCKS", allowedLaggingBehindBlocks),
-		fmt.Sprintf("%s=%d", "WATER_MARK_LIMIT", waterMarkLimit),
-		fmt.Sprintf("%s=%t", "RECURSIVE_TRIGGER", recursiveTrigger),
-		fmt.Sprintf("%s=%t", "FAST_TRIGGER", fastTrigger),
-		fmt.Sprintf("%s=%t", "LARGE_INTERVAL", largeInterval),
-		fmt.Sprintf("%s=%t", "USE_MODIFIED_REQUEST_BLOCKS", useModifiedRequestBlocks),
-		fmt.Sprintf("%s=%t", "ENABLE_PENDING", enablePending),
-		fmt.Sprintf("%s=%s", "ETCD_LISTEN_ADDR", configs.TopConfiguration.BackendServiceConfig.LocalNetworkAddress),
-		fmt.Sprintf("%s=%d", "ETCD_LISTEN_PORT", configs.TopConfiguration.StartTopologyParams.ServicesConfig.EtcdConfig.ClientPort),
-		fmt.Sprintf("%s=%d", "SYNC_IDLE_WAIT", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.SyncIdleWait),
-		fmt.Sprintf("%s=%d", "DOWNLOAD_BLOCK_PROCESSOR_THREAD_COUNT", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.DownloadBlockProcessorThreadCount),
-		fmt.Sprintf("%s=%d", "SEND_BLOCK_PROCESSOR_THREAD_COUNT", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.SendBlockProcessorThreadCount),
-		fmt.Sprintf("%s=%d", "MAX_SHARD_PER_PEER", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.MaxShardPerPeer),
-		fmt.Sprintf("%s=%d", "MAX_BLOCKS_PER_REQUEST", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.MaxBlocksPerRequest),
-		fmt.Sprintf("%s=%d", "REQUEST_PEER_LIMIT", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.RequestPeerLimit),
-		fmt.Sprintf("%s=%d", "EXPECTED_TTL", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.ExpectedTTL),
-		fmt.Sprintf("%s=%d", "SYNC_SLEEP_MS", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.SyncSleepMs),
-		fmt.Sprintf("%s=%t", "ENABLE_BLACK_LIST", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.EnableBlackList),
-		fmt.Sprintf("%s=%d", "BLOCK_INTERVAL_MS", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.BlockIntervalMs),
-		fmt.Sprintf("%s=%d", "NEW_VIEW_WAIT_MS", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.NewViewWaitMs),
+		fmt.Sprintf("CONTAINER_NAME=%s", fiscoBcosNode.ContainerName),
+		fmt.Sprintf("ENABLE_FRR=%t", enableFrr),
+		fmt.Sprintf("ETCD_LISTEN_ADDR=%s", configs.TopConfiguration.BackendServiceConfig.LocalNetworkAddress),
+		fmt.Sprintf("ETCD_LISTEN_PORT=%d", configs.TopConfiguration.StartTopologyParams.ServicesConfig.EtcdConfig.ClientPort),
 	}
 
 	// 5. 资源限制
@@ -175,7 +70,7 @@ func CreateFiscoBcosNode(client *docker.Client, fiscoBcosNode *nodes.FiscoBcosNo
 
 	// 6. 端口映射 (现在暂时没有端口映射)
 	rpcStartPort := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.RpcStartPort
-	fmt.Printf(fmt.Sprintf("%d/tcp\n", rpcStartPort+fiscoBcosNode.Id-1))
+	logger.GetLogger("CONTAINER").Debugf("rpc port=%d", rpcStartPort+fiscoBcosNode.Id-1)
 	rpcPort := nat.Port(fmt.Sprintf("%d/tcp", rpcStartPort+fiscoBcosNode.Id-1))
 
 	exposedPorts := nat.PortSet{
@@ -186,7 +81,7 @@ func CreateFiscoBcosNode(client *docker.Client, fiscoBcosNode *nodes.FiscoBcosNo
 		rpcPort: []nat.PortBinding{
 			{
 				HostIP:   "0.0.0.0",
-				HostPort: string(rpcPort),
+				HostPort: fmt.Sprintf("%d", rpcStartPort+fiscoBcosNode.Id-1),
 			},
 		},
 	}
@@ -217,17 +112,10 @@ func CreateFiscoBcosNode(client *docker.Client, fiscoBcosNode *nodes.FiscoBcosNo
 		PortBindings: portBindings,
 		//NetworkMode:  "host", // 对应于 --network=host
 	}
-	fmt.Println("no resource limit")
+	logger.GetLogger("CONTAINER").Debug("no resource limit")
 
 	// 9. 进行容器的创建
-	response, err := client.ContainerCreate(
-		context.Background(),
-		containerConfig,
-		hostConfig,
-		nil,
-		nil,
-		fiscoBcosNode.ContainerName,
-	)
+	response, err := createContainer(ctx, client, containerConfig, hostConfig, fiscoBcosNode.ContainerName)
 	if err != nil {
 		return fmt.Errorf("create fisco bcos failed %v", err)
 	}

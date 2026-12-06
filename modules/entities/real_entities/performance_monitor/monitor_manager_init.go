@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"zhanghefan123/security_topology/modules/entities/real_entities/topology"
+	"zhanghefan123/security_topology/modules/entities/types"
 )
 
 const (
@@ -46,7 +47,6 @@ func (mm *MonitorManager) initStepsNum(initSteps []map[string]InitModule) int {
 
 // InitializeSteps 按步骤进行初始化
 func (mm *MonitorManager) initializeSteps(initSteps []map[string]InitModule) (err error) {
-	fmt.Println()
 	moduleNum := mm.initStepsNum(initSteps)
 	for idx, initStep := range initSteps {
 		for name, initModule := range initStep {
@@ -58,31 +58,33 @@ func (mm *MonitorManager) initializeSteps(initSteps []map[string]InitModule) (er
 			}
 		}
 	}
-	fmt.Println()
 	return
 }
 
 // CreateServiceContext 创建程序上下文
 func (mm *MonitorManager) CreateServiceContext() (err error) {
 	if _, ok := mm.MonitorManagerInitSteps[CreateServiceContext]; ok {
-		monitorManagerLogger.Infof("CreateServiceContext is already running")
+		monitorManagerLogger.Debugf("CreateServiceContext is already running")
 		return nil
 	}
 	mm.ServiceContext, mm.serviceContextCancelFunc = context.WithCancel(context.Background())
 
 	mm.MonitorManagerInitSteps[CreateServiceContext] = struct{}{}
-	monitorManagerLogger.Infof("execute create context")
+	monitorManagerLogger.Debugf("execute create context")
 	return nil
 }
 
 func (mm *MonitorManager) InitializeRecorder() error {
 	if _, ok := mm.MonitorManagerInitSteps[InitializeRecorder]; ok {
-		monitorManagerLogger.Infof("already initialize recorder")
+		monitorManagerLogger.Debugf("already initialize recorder")
 		return nil
 	}
 
 	// 进行所有的节点的遍历
 	for _, abstractChainNode := range topology.Instance.AllChainAbstractNodes {
+		if abstractChainNode.Type == types.NetworkNodeType_ChainMakerNode {
+			continue
+		}
 		normalNode, err := abstractChainNode.GetNormalNodeFromAbstractNode()
 		if err != nil {
 			return fmt.Errorf("cannot get normal node from abstract node: %v", err)
@@ -91,6 +93,6 @@ func (mm *MonitorManager) InitializeRecorder() error {
 	}
 
 	mm.MonitorManagerInitSteps[InitializeRecorder] = struct{}{}
-	monitorManagerLogger.Infof("initialize recorder finished")
+	monitorManagerLogger.Debugf("initialize recorder finished")
 	return nil
 }

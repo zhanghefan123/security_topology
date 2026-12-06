@@ -40,8 +40,10 @@ func GetAbstractLink(hopList []graph.Node, sourceIndex, targetIndex int, linksMa
 	abstractLink := (*linksMap)[sourceNormal.ContainerName][targetNormal.ContainerName]
 	if abstractLink != nil {
 		return abstractLink, abstractLink.SourceInterface.LinkIdentifier, nil
-	} else {
-		abstractLink = (*linksMap)[targetNormal.ContainerName][sourceNormal.ContainerName]
-		return abstractLink, abstractLink.TargetInterface.LinkIdentifier, nil
 	}
+	abstractLink = (*linksMap)[targetNormal.ContainerName][sourceNormal.ContainerName]
+	if abstractLink == nil {
+		return nil, -1, fmt.Errorf("no link between %s and %s", sourceNormal.ContainerName, targetNormal.ContainerName)
+	}
+	return abstractLink, abstractLink.TargetInterface.LinkIdentifier, nil
 }

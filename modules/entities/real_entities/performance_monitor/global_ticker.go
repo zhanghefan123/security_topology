@@ -3,7 +3,6 @@ package performance_monitor
 import (
 	"sync"
 	"time"
-	"zhanghefan123/security_topology/api/chain_api"
 )
 
 var GlobalTickerInstance *GlobalTicker
@@ -34,17 +33,16 @@ func StartTicker() {
 				break ForLoop
 			case <-GlobalTickerInstance.Ticker.C:
 				// 触发最大区块高度的计算
-				Instance.TimerChannel <- struct{}{}
+				// The ChainMaker node page uses on-demand snapshots, not height history.
+				if Instance.RecordNodeMetrics {
+					Instance.TimerChannel <- struct{}{}
+				}
 
 				// 触发所有的 performance write
-				for _, performanceMonitor := range PerformanceMonitorMapping {
+				for _, performanceMonitor := range performanceMonitorSnapshot() {
 					performanceMonitor.TimerChannel <- struct{}{}
 				}
 
-				// 触发 tps rate write
-				if chain_api.GloablTxRateRecorderInstance != nil {
-					chain_api.GloablTxRateRecorderInstance.TickerChannel <- struct{}{}
-				}
 			}
 		}
 	}()

@@ -1,4 +1,5 @@
-# 1. 注意事项
+# 镜像入口
 
-- fabric-orderer 镜像和 fabric-peer 镜像虽然也能够通过 cmd 可执行文件进行编译, 
-但是用于编译镜像的资源文件以及 Docker file 位于 fabric/3.0.0/images 文件夹下, 因为它们是基于 fabric-3.0.0 而创建的。
+在后端项目根目录执行 `bash images/build.sh chainmaker`，脚本自动处理公共运行层和 `lir_node` 依赖。
+
+所有镜像的组织、构建参数和迁移说明统一见 [镜像构建说明](../docs/base-image.md)。

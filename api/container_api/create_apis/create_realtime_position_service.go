@@ -11,16 +11,23 @@ import (
 )
 
 // CreateRealTimePositionService 创建位置更新/延迟更新服务
-func CreateRealTimePositionService(client *docker.Client, positionService *position.PositionService) error {
+func CreateRealTimePositionService(ctx context.Context, client *docker.Client, positionService *position.PositionService) error {
 	// 1. 检查状态
 	if positionService.Status != types.NetworkNodeStatus_Logic {
 		return fmt.Errorf("position service status is %s", positionService.Status)
 	}
 
 	ContainerName := "realtime_position"
+	writeOptions, err := configs.TopConfiguration.StartTopologyParams.ServicesConfig.EtcdConfig.WriteBatch.Normalized()
+	if err != nil {
+		return err
+	}
 
 	// 2. 创建环境变量
 	envs := []string{
+		fmt.Sprintf("ETCD_WRITE_BATCH_MAX_OPS=%d", writeOptions.MaxOps),
+		fmt.Sprintf("ETCD_WRITE_BATCH_MAX_BYTES=%d", writeOptions.MaxBytes),
+		fmt.Sprintf("ETCD_WRITE_BATCH_CONCURRENCY=%d", writeOptions.Concurrency),
 		fmt.Sprintf("%s=%s", "ETCD_LISTEN_ADDR", positionService.EtcdListenAddr),
 		fmt.Sprintf("%s=%d", "ETCD_CLIENT_PORT", positionService.EtcdClientPort),
 		fmt.Sprintf("%s=%s", "ETCD_ISLS_PREFIX", positionService.EtcdISLsPrefix),
@@ -49,13 +56,7 @@ func CreateRealTimePositionService(client *docker.Client, positionService *posit
 	}
 
 	// 5. 进行容器的创建
-	response, err := client.ContainerCreate(
-		context.Background(),
-		containerConfig,
-		hostConfig,
-		nil,
-		nil,
-		ContainerName)
+	response, err := createContainer(ctx, client, containerConfig, hostConfig, ContainerName)
 	if err != nil {
 		return fmt.Errorf("create container err: %v", err)
 	}

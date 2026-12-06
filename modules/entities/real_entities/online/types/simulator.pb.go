@@ -117,7 +117,6 @@ type SimNetworkNodeType int32
 
 const (
 	SimNetworkNodeType_EndHost              SimNetworkNodeType = 0
-	SimNetworkNodeType_NormalRouter         SimNetworkNodeType = 1
 	SimNetworkNodeType_PathValidationRouter SimNetworkNodeType = 2
 )
 
@@ -125,12 +124,10 @@ const (
 var (
 	SimNetworkNodeType_name = map[int32]string{
 		0: "EndHost",
-		1: "NormalRouter",
 		2: "PathValidationRouter",
 	}
 	SimNetworkNodeType_value = map[string]int32{
 		"EndHost":              0,
-		"NormalRouter":         1,
 		"PathValidationRouter": 2,
 	}
 )
@@ -407,11 +404,10 @@ const file_simulator_proto_rawDesc = "" +
 	"\x17NodeMaliciousActionType\x12\x11\n" +
 	"\rCorruptPacket\x10\x00\x12\x0e\n" +
 	"\n" +
-	"DropPacket\x10\x01*M\n" +
+	"DropPacket\x10\x01*O\n" +
 	"\x12SimNetworkNodeType\x12\v\n" +
-	"\aEndHost\x10\x00\x12\x10\n" +
-	"\fNormalRouter\x10\x01\x12\x18\n" +
-	"\x14PathValidationRouter\x10\x02*b\n" +
+	"\aEndHost\x10\x00\x12\x18\n" +
+	"\x14PathValidationRouter\x10\x02\"\x04\b\x01\x10\x01*\fNormalRouter*b\n" +
 	"\x13SimDirectedLinkType\x12\x19\n" +
 	"\x15SimDirectedNormalLink\x10\x00\x12\x15\n" +
 	"\x11SimDirectedPvLink\x10\x01\x12\x19\n" +

@@ -2,12 +2,14 @@ package fabric
 
 import (
 	"fmt"
-	"github.com/spf13/cobra"
 	"os"
+	"os/exec"
+
+	"github.com/spf13/cobra"
+
 	"zhanghefan123/security_topology/configs"
 	"zhanghefan123/security_topology/modules/logger"
-	"zhanghefan123/security_topology/utils/dir"
-	"zhanghefan123/security_topology/utils/execute"
+	"zhanghefan123/security_topology/utils/process"
 )
 
 var (
@@ -32,17 +34,14 @@ func CreateFabricCmd() *cobra.Command {
 
 func core() error {
 	testNetworkPath := configs.TopConfiguration.PathConfig.FabricNetworkPath
-	_ = dir.WithContextManager(testNetworkPath, func() error {
-		err := execute.Command("bash", []string{"-l", "-c", "echo $PATH"})
-		if err != nil {
-			return fmt.Errorf("start install channel failed: %w", err)
+	// 保留当前两次诊断命令，仅设置子进程工作目录，不修改主进程的目录。
+	for _, stage := range []string{"channel", "chaincode"} {
+		command := exec.Command("bash", "-l", "-c", "echo $PATH")
+		command.Dir = testNetworkPath
+		if err := process.Run(command); err != nil {
+			return fmt.Errorf("start install %s failed: %w", stage, err)
 		}
-		err = execute.Command("bash", []string{"-l", "-c", "echo $PATH"})
-		if err != nil {
-			return fmt.Errorf("start install chaincode failed: %w", err)
-		}
-		return nil
-	})
+	}
 	directory, _ := os.Getwd()
 	fmt.Printf("current directory: %s\n", directory)
 	return nil

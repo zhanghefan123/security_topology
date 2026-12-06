@@ -12,10 +12,10 @@ import (
 )
 
 // CreateEtcdNode 创建 etcd 容器
-func CreateEtcdNode(client *docker.Client, etcdNode *etcd.EtcdNode) error {
+func CreateEtcdNode(ctx context.Context, client *docker.Client, etcdNode *etcd.EtcdNode) error {
 	// 1. 检查状态
 	if etcdNode.Status != types.NetworkNodeStatus_Logic {
-		return fmt.Errorf("etcd node status is %s", etcdNode.Status)
+		return fmt.Errorf("etcd node status is %d", etcdNode.Status)
 	}
 
 	// 2. 创建变量
@@ -79,14 +79,7 @@ func CreateEtcdNode(client *docker.Client, etcdNode *etcd.EtcdNode) error {
 	}
 
 	// 5. 进行容器的创建
-	response, err := client.ContainerCreate(
-		context.Background(),
-		containerConfig,
-		hostConfig,
-		nil,
-		nil,
-		ContainerName,
-	)
+	response, err := createContainer(ctx, client, containerConfig, hostConfig, ContainerName)
 	if err != nil {
 		return fmt.Errorf("create etcd container failed %v", err)
 	}

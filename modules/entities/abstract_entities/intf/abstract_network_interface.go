@@ -1,8 +1,13 @@
 package intf
 
-import "github.com/vishvananda/netlink"
+import (
+	"github.com/vishvananda/netlink"
+	"zhanghefan123/security_topology/modules/nodeconfig"
+)
 
 type NetworkInterface struct {
+	EdgeID         string
+	EdgeFault      *nodeconfig.EdgeFault
 	Ifidx          int           // 接口索引
 	IfName         string        // 接口名
 	SourceIpv4Addr string        `json:"source-ipv4"` // 接口 ipv4 地址

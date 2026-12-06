@@ -39,6 +39,9 @@ var TbfQdiscTemplate = netlink.Tbf{
 
 // SetInterfacesDelay 设置某个容器接口的延迟
 func SetInterfacesDelay(containerPid int, interfaces []string, delays []float64) (err error) {
+	// Keep this OS thread bound until the original namespace is restored.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	var hostNetNs netns.NsHandle
 
 	// 1. 获取环境的 namespace
@@ -46,6 +49,7 @@ func SetInterfacesDelay(containerPid int, interfaces []string, delays []float64)
 	if err != nil {
 		return fmt.Errorf("netns.Get() failed: %w", err)
 	}
+	defer hostNetNs.Close()
 
 	// 2. 最后记住进行 ns 的释放
 	defer func(ns netns.NsHandle) {
@@ -57,16 +61,15 @@ func SetInterfacesDelay(containerPid int, interfaces []string, delays []float64)
 
 	// 3. 获取容器的 ns
 	netNs, err := netns.GetFromPid(containerPid)
+	if err != nil {
+		return fmt.Errorf("netns.GetFromPid(%d) failed: %w", containerPid, err)
+	}
 	defer func(netNs *netns.NsHandle) {
 		closeErr := netNs.Close()
 		if err == nil {
 			err = closeErr
 		}
 	}(&netNs)
-
-	// 4. 进行运行时的加锁，以及最后的释放锁
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 
 	// 5. 切换到容器的网络命名空间
 	if err = netns.Set(netNs); err != nil {
@@ -87,11 +90,10 @@ func SetInterfacesDelay(containerPid int, interfaces []string, delays []float64)
 			netlink.NetemQdiscAttrs{
 				Latency: uint32(delays[index] * 1000), // 如果不进行这个选项的设置的时候就会丢包 (因为默认给到的 Limit 的值就只有1000), 并且还需要进行 udp 接受缓冲区的设置
 				Limit:   4294967295,
-				// sysctl -w net.core.rmem_max=16777216  # 16MB
-				// sysctl -w net.core.rmem_default=16777216
+				// sysctl -w net.core.rmem_max=167772160  # 160 MiB
+				// sysctl -w net.core.rmem_default=167772160
 			},
 		)
-		fmt.Println(netemInfo)
 		netemInfo.LinkIndex = vethInterface.Attrs().Index
 		err = netlink.QdiscReplace(netemInfo)
 		if err != nil {
@@ -102,12 +104,15 @@ func SetInterfacesDelay(containerPid int, interfaces []string, delays []float64)
 }
 
 // SetInterfaceDelay 设置接口的延迟
-func SetInterfaceDelay(containerInterface *intf.NetworkInterface, containerPid int, delayMs float64) error {
+func SetInterfaceDelay(containerInterface *intf.NetworkInterface, containerPid int, delayMs float64) (err error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	// 1. 获取环境的 namespace
 	hostNetNs, err := netns.Get()
 	if err != nil {
 		return fmt.Errorf("get host ns error: %v", err)
 	}
+	defer hostNetNs.Close()
 	// 2. 最后进行 ns 的释放
 	defer func(ns netns.NsHandle) {
 		nsSetErr := netns.Set(ns)
@@ -118,16 +123,12 @@ func SetInterfaceDelay(containerInterface *intf.NetworkInterface, containerPid i
 
 	// 3. 获取容器的 ns
 	netNs, err := netns.GetFromPid(containerPid)
+	if err != nil {
+		return fmt.Errorf("netns.GetFromPid(%d) failed: %w", containerPid, err)
+	}
 	defer func(netNs *netns.NsHandle) {
-		err = netNs.Close()
-		if err != nil {
-			err = fmt.Errorf("netns.Get() failed: %w", err)
-		}
+		_ = netNs.Close()
 	}(&netNs)
-
-	// 4. 进行运行时的加锁, 以及最后的释放锁
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 
 	// 5. 切换到容器的网络命名空间
 	if err = netns.Set(netNs); err != nil {
@@ -147,8 +148,8 @@ func SetInterfaceDelay(containerInterface *intf.NetworkInterface, containerPid i
 			Latency: uint32(delayMs * 1000), // 默认的单位是微秒
 			Limit:   4294967295,             // 如果不进行这个选项的设置的时候就会丢包 (因为默认给到的 Limit 的值就只有1000), 并且还需要进行 udp 接受缓冲区的设置
 		}, // 这里没有设置延迟
-		// sysctl -w net.core.rmem_max=16777216  # 16MB
-		// sysctl -w net.core.rmem_default=16777216
+		// sysctl -w net.core.rmem_max=167772160  # 160 MiB
+		// sysctl -w net.core.rmem_default=167772160
 	)
 	netemInfo.LinkIndex = vethInterface.Attrs().Index
 	err = netlink.QdiscReplace(netemInfo)
@@ -159,12 +160,15 @@ func SetInterfaceDelay(containerInterface *intf.NetworkInterface, containerPid i
 }
 
 // SetInterfaceBandwidth 设置带宽
-func SetInterfaceBandwidth(containerInterface *intf.NetworkInterface, containerPid int, bandWidth int) error {
+func SetInterfaceBandwidth(containerInterface *intf.NetworkInterface, containerPid int, bandWidth int) (err error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	// 1. 获取环境的 namespace
 	hostNetNs, err := netns.Get()
 	if err != nil {
-		return fmt.Errorf("")
+		return fmt.Errorf("get host namespace: %w", err)
 	}
+	defer hostNetNs.Close()
 
 	// 2. 最后记住进行 ns 的释放
 	defer func(ns netns.NsHandle) {
@@ -176,16 +180,12 @@ func SetInterfaceBandwidth(containerInterface *intf.NetworkInterface, containerP
 
 	// 3. 获取容器的 ns
 	netNs, err := netns.GetFromPid(containerPid)
+	if err != nil {
+		return fmt.Errorf("netns.GetFromPid(%d) failed: %w", containerPid, err)
+	}
 	defer func(netNs *netns.NsHandle) {
-		err = netNs.Close()
-		if err != nil {
-			err = fmt.Errorf("netns.Get() failed: %w", err)
-		}
+		_ = netNs.Close()
 	}(&netNs)
-
-	// 4. 进行运行时的加锁, 以及最后的释放锁
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 
 	// 5. 切换到容器的网络命名空间
 	if err = netns.Set(netNs); err != nil {

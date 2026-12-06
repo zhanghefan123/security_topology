@@ -22,7 +22,6 @@ require (
 	github.com/hyperledger/fabric-protos-go-apiv2 v0.3.7
 	github.com/kr/pretty v0.3.1
 	github.com/libp2p/go-libp2p v0.22.0
-	github.com/melbahja/goph v1.4.0
 	github.com/otiai10/copy v1.14.1
 	github.com/schollz/progressbar/v3 v3.15.0
 	github.com/shirou/gopsutil v3.21.4-0.20210419000835-c7a38de76ee5+incompatible
@@ -193,5 +192,5 @@ require (
 replace (
 	//github.com/FISCO-BCOS/go-sdk/v3 v3.0.2 => ./api/chain_api/fisco_bcos_api/go-sdk/v3
 	github.com/coreos/bbolt => go.etcd.io/bbolt v1.3.6
-	github.com/hyperledger/fabric-gateway v1.7.1 => ./gateway
+	github.com/hyperledger/fabric-gateway v1.7.1 => ../fabric/fabric-gateway
 )

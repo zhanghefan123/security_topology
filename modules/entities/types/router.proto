@@ -1,8 +1,0 @@
-syntax = "proto3";
-
-option go_package = "../types";
-
-enum InnerRouterType {
-  Normal = 0;
-  PathValidation = 1;
-}

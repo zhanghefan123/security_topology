@@ -2,9 +2,10 @@ package generate
 
 import (
 	"fmt"
+
 	"zhanghefan123/security_topology/modules/entities/real_entities/atlas/entities"
 	atlasinit "zhanghefan123/security_topology/modules/entities/real_entities/atlas/init"
-	"zhanghefan123/security_topology/utils/extract"
+	textutil "zhanghefan123/security_topology/utils/text"
 )
 
 // GenerateMultipathSelirMultipathsViaPathsFile 通过路径文件生成 fast selir 多路径
@@ -40,8 +41,8 @@ func GenerateAtlasPathsAndSegmentsViaPathsFile(pathsFile string) ([]*entities.Pa
 	destination := atlasComplexGraph.KShortestPaths[0].NodeList[len(atlasComplexGraph.KShortestPaths[0].NodeList)-1]
 	atlasComplexGraph.GraphParams.Source = source.NodeName
 	atlasComplexGraph.GraphParams.Destination = destination.NodeName
-	sourceIndex, _ := extract.NumberFromString(source.NodeName)
-	destinationIndex, _ := extract.NumberFromString(destination.NodeName)
+	sourceIndex, _ := textutil.NumberFromString(source.NodeName)
+	destinationIndex, _ := textutil.NumberFromString(destination.NodeName)
 	atlasComplexGraph.GraphParams.SourceIndex = sourceIndex
 	atlasComplexGraph.GraphParams.DestinationIndex = destinationIndex
 	// 5. 给所有的 segments 加上编号 (并且进行最大的深度的查找)

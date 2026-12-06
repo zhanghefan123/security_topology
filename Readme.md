@@ -2,6 +2,109 @@
 
 - 功能：生成拓扑供共识协议进行测试
 
+- 三种链的 SDK 压测流程、参数、指标及超时边界见 [统一区块链交易压测](docs/blockchain-tps.md)。
+
+- FISCO BCOS 的源码基线、参数迁移、监控变化和重新构建说明见 [原生核心与拓扑适配](docs/fisco-upstream-core.md)。
+
+## ChainMaker 实验目录
+
+相关实现集中在 `modules/chain_prepares/` 下：
+
+- `chainmaker_prepare/chainmaker_prepare.go` 定义准备对象，`generate.go` 编排并执行证书、节点和创世配置生成。
+- `chainmaker_prepare/sdk.go` 只负责生成 SDK 配置；`validate.go` 负责生成结果的校验。
+- `chainmaker_runtime/run.go` 管理本次实验的目录、路径、生成状态和配置摘要，供准备流程、容器和 SDK 共用。
+
+两个目录是相邻的独立 Go 包；`chainmaker_runtime` 不依赖项目的全局配置或拓扑实体，避免循环引用。
+
+ChainMaker 的运行产物统一由 `paths.generated_configs_dir` 管理（默认 `../simulation`，相对于后端工作目录解析）。每次新建拓扑都会创建独立目录：
+
+```text
+simulation/
+├── ChainMakerNode-1/                 # 既有的接口、路由和 Peer ID 映射等网络配置
+└── chainmaker/runs/<run-id>/
+    ├── manifest.json                # 实验 ID、生成状态、共识类型、Peer ID、配置 SHA-256
+    ├── generated/                   # cryptogen 输入、PKCS11 配置和 bc 模板
+    ├── crypto-config/               # 本次实验生成的证书和私钥
+    ├── sdk/sdk_config.yml           # 本次实验的 SDK 配置
+    └── nodes/ChainMakerNode-1/       # 其他节点同结构
+        ├── config/                 # chainmaker.yml、log.yml、chainconfig/bc1.yml、certs/
+        ├── data/                   # 数据库等持久化数据
+        └── log/                    # 节点日志
+```
+
+- 新建拓扑使用新证书和空数据库；直接重启已有容器仍使用该容器原来的挂载目录。销毁再创建属于新实验，不自动恢复旧数据库。
+- 配置生成结束前校验 YAML、共识节点身份及所需证书；失败的实验标记为 `failed`，完整生成后才标记为 `ready`。`generation_status` 仅表示配置生成状态，不表示节点已经成功启动。
+- 容器挂载和 SDK 管理员签名都读取当前实验；SDK RPC 地址按实际端口生成。启动前以及创建 SDK 客户端前检查配置摘要，防止配置/身份文件在生成后被意外替换。
+- 后端启动日志会输出实验目录；也可以通过容器标签查看，例如 `docker inspect --format '{{ index .Config.Labels "security_topology.chainmaker.run_dir" }}' ChainMakerNode-1`。
+- 销毁拓扑会保留整个 ChainMaker 实验目录。普通网络配置仅在对应容器移除后清理，并检查是否仍被其他容器挂载；不会再清空整个 `simulation`。
+- 历史实验暂由用户显式清理：先移除使用该实验目录的所有容器（停止状态的容器也持有挂载），再按完整路径删除对应的 `chainmaker/runs/<run-id>` 目录。没有新增自动清理或恢复历史实验的接口。
+- `blockchain.chainmaker.build_dir` / HTTP `chainmaker_build` 仅兼容旧配置，不再决定输出位置。源码、模板、cryptogen 可执行文件仍由原路径提供，合约 WASM 示例仍是源码内的静态资源。
+- 不再向 `cmd/build`、`cmd/crypto-config`、`cmd/testdata/crypto-config`、ChainMaker 源码目录内的 `tools/cmc/testdata` 或 `scripts/docker/multi_node` 写入/复制实验产物；不自动迁移或删除这些位置的历史文件。
+
+## 节点控制台
+
+- 拓扑中的“创建 webshell”打开 `/instance/<节点名>`，自动创建一个终端。刷新节点信息或重载终端不会新增 WebShell；离开页面会请求关闭终端，销毁拓扑也会清理剩余终端。
+- Cesium 中右键卫星或地面站使用同一套深色图标菜单。运行中的节点可打开控制台或定位视角；未启动时，地面站菜单可加入或移出星座配置。点击外部、按 Esc 或移动视角会关闭菜单。
+- `/getNodeDetails` 和 `/startWebShell` 只接受当前拓扑或星座管理的节点名称，支持卫星和地面站。快照按需读取容器资源、IPv4/IPv6 路由和配置。页面默认手动模式，打开页面或点击“手动刷新”时请求；可开启定时刷新，每次请求完成后间隔 5 秒再请求，点击“停止定时刷新”即可关闭。两种模式都只替换当前快照，不保存历史；刷新不会新建 WebShell。
+- ChainMaker 展示 `chainmaker.yml`、`chainconfig/bc1.yml` 和 `log.yml`。CPU 使用率以一个逻辑核心的 100% 为基准；内存使用量扣除 Docker 报告的 inactive file cache。
+- ChainMaker 节点不再创建性能历史监控器，不监听和保存其高度、TCP、超时、黑名单等节点指标。旧的节点曲线接口对 ChainMaker 返回 410；拓扑主页的交易测试和 TPS 统计保持原有行为。
+- ChainMaker 容器设置 `ENABLE_NODE_TELEMETRY=false`；本地 `chainmaker-go-new/zeusnet` 默认关闭指标上报，不创建监控 etcd 客户端、不写监控键。需要重新构建 ChainMaker 节点镜像并重新创建容器，旧镜像不会因后端更新而自动停止上报。
+- 本次调整只停用节点监控数据；链运行所需的证书、配置、数据库和节点日志仍按上述实验目录规则保留。
+
+## 统一 Python 节点运行环境
+
+路由器、卫星和地面站统一使用 YAML `container_images.lir_node` 配置指定的镜像，公共运行层由统一镜像入口自动构建。
+后端以 `NODE_ROLE=router|satellite|ground_station` 指定角色，
+以 `NODE_CONFIG_PATH` 指定配置。角色与协议能力分开：`enable_path_validation` 控制内核协议初始化，
+关闭时直接启动通用 IPv6/SRv6 收发服务；开启时使用既有 LiR 控制服务和路径验证实现。
+
+星座默认使用 IPv6/SRv6；设置 `constellation.lir_enabled: true` 可让卫星和地面站启用 LiR 单播 UDP/TCP，经 pv0 发送，按单位跳数选路并随链路变化更新。其他路径验证协议与 SEC_PATH_MAB 仍用于固网。开启方法、命令和限制见 [星座 LiR 说明](modules/controller/lir/README.md)。
+卫星角色不加载路径验证内核配置，星座初始化不生成 LiR 路由；Python 启动入口也拒绝为星座角色启用路径验证。
+固网的路径验证和 SEC_PATH_MAB 实现保持原有行为。
+
+这三种角色只需构建统一的 `images/lir_node` 镜像。`images/ground_station`、`images/normal_satellite`、
+`images/router` 及其旧 Go 程序已移除，对应的独立镜像构建选项已停用。
+后端的 `Router`、`CreateRouter`、地面站实体及轨道、位置和链路管理仍保留。
+
+### 旧配置迁移
+
+- 卫星统一使用 `Satellite` 实体、`CreateSatellite` 入口，新容器名为 `Satellite-N`，地面站仍为 `GroundStation-N`。
+- `constellation.satellite.node_type` 推荐使用 `0`；旧值 `13` 会归一化为 `0`，不再代表路径验证卫星。
+- 类型名解析接受 `Satellite`、`NormalSatellite`、`LiRSatellite`。为兼容已有协议，protobuf 原有枚举编号和描述符保留，业务层统一使用 Satellite。
+- 旧 YAML 镜像字段 `normal_satellite`、`lir_satellite`、`ground_station`、`router` 仍可读取，但不参与这些节点的镜像选择；请将实际镜像标签填入 `container_images.lir_node`（HTTP 字段为 `images_config.lir_node_image_name`）。
+- 更新后需停止旧星座并重新创建。脚本、实验端点中的 `NormalSatellite-N` / `LiRSatellite-N` 要改为新容器名；兼容类型读取不等于保留旧容器名称。
+- 本次不自动删除已有 Docker 镜像、容器或生成配置目录。
+
+## 星座跨轨链路极区切换
+
+`resources/configuration.yml` 中的配置（纬度单位为度，取南北纬绝对值）：
+
+```yaml
+constellation:
+  position_updates_enabled: true
+  polar_isl:
+    enabled: true
+    enter_latitude_deg: 70
+    exit_latitude_deg: 65
+```
+
+跨轨链路任意一端达到 70° 时断开；两端都回到 65° 或以下时恢复原来的邻星连接。
+65°～70° 之间保持原状态以避免反复切换。同轨链路保持连接，不自动改连其他邻星。
+阈值可调整；`enabled: false` 关闭此功能（需重新启动星座）。启用时后端自动启动位置服务和位置监听；
+`position_updates_enabled: false` 仍表示按原有行为停止持续推进位置，不会凭墙钟时间模拟过极。
+
+位置服务通过既有 etcd 数据上报纬度（弧度），后端仅计算更新卫星关联的跨轨链路。
+断开/恢复通过 namespace Netlink socket 对两端执行 down/up，保留 veth、接口名和 ifindex；
+这里的“重建”是恢复逻辑连接，不是删除重建 veth。恢复时重新设置接口地址及原有 boot/static 路由。
+失败的操作每秒重试，不会把尚未恢复成功的链路放回拓扑。日志中的 `polar ISL ... up=false/true`
+分别表示断开/恢复成功；Web 位置接口返回的 `isls` 也会相应移除/恢复该链路。
+
+`srv6_routing_mode: controller` 会收到通知，更新严格 End.X 路径并增量下发；
+原有 `static` 模式保留，但不因极区断链自动选择替代路径。位置监听启动时读取快照，再从其 revision
+继续监听，断线或压缩后重新同步。接口状态变化会使 SRv6 控制器立即刷新该节点的地址与路由缓存。
+
+本功能只改后端，重新构建后端并重新启动星座即可，不需要为此重建卫星或位置服务镜像。
+
 # 2. 注意事项
 
 - 依赖：
@@ -58,21 +161,24 @@
 
 # 4. 构建镜像的详细步骤
 
+公共基础镜像的构建阶段、保留依赖及瘦身范围见 [基础镜像说明](docs/base-image.md)。
+
+`./cmd http_service` 的日志级别、轮询降噪和外部任务日志见 [后端日志说明](docs/backend-logging.md)。
+
+统一入口自动准备公共运行层，Python 和 Go 只在构建阶段下载并校验，不再手工构建 `ubuntu_with_software`、`python_env` 或 `go_env`。
+
 - [0] 进入 chainmaker/tools/chainmaker-cryptogen/ 然后执行 make 操作
 - [1] 调整 cmd/build.sh 之中的内容, 利用本机的 go 路径进行 build
 - [2] 调整 resources/configuration.yml 之中的 chainmaker_go_project_path 以及 crypto_gen_path
 - [3] bash build.sh 进行构建
-- [4 (较慢)] ./cmd images -i ubuntu_with_software -o build
-- [5 (较慢)] ./cmd images -i python_env -o build
-- [6] ./cmd images -i go_env -o build
 - [7] ./cmd images -i etcd_service -o build
 - [8] 将 resources/configuration.yml 之中的 real_time_position_dir 设置为实际的网络项目文件夹的路径
-- [9] ./cmd images -i position_service -o build
-- [10] ./cmd images -i normal_satellite -o build
-- [11] ./cmd images -i router -o build
-- [12] ./cmd images -i normal_node -o build
+- [9] ./cmd images -i realtime_position -o build
+- [10] ./cmd images -i lir_node -o build（卫星、地面站和路由器共用）
+- [11] 路由器复用上面的 lir_node 镜像，通过 NODE_ROLE=router 启动，无需单独构建。
 - [13] ./cmd images -i malicious_node -o build
-- [14] ./cmd images -i consensus_node -o build
+
+也可从项目根目录直接运行 `bash images/build.sh chainmaker`、`bash images/build.sh fabric-peer` 等，无需先编译后端 CLI。完整参数、外部源码目录和迁移说明见上述文档。
 
 # 5. 启动的详细步骤
 
@@ -102,8 +208,8 @@
 - [2] 需要修改 resources/configuration.yml 之中的 chainmaker_go_project_path 和 chainmaker_gen_path
 
 # 9. 在进行 udp 吞吐量的测试的时候需要增大 udp 的接收缓冲区, 否则包可能收不完
-- [1] sudo sysctl -w net.core.rmem_max=16777216  # 16MB
-- [2] sudo sysctl -w net.core.rmem_default=16777216
+- [1] sudo sysctl -w net.core.rmem_max=167772160  # 160 MiB
+- [2] sudo sysctl -w net.core.rmem_default=167772160
 
 # 10. fabric 要使用 DNS, 这里确保宿主机监听所有的 IP 地址
 

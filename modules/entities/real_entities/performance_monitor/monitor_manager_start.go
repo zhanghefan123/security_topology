@@ -7,8 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"zhanghefan123/security_topology/api/chain_api"
+	"zhanghefan123/security_topology/api/chain_api/benchmark"
 	"zhanghefan123/security_topology/modules/entities/real_entities/topology"
+	"zhanghefan123/security_topology/modules/entities/types"
 )
 
 const (
@@ -26,10 +27,12 @@ type StartModule struct {
 
 // Start 启动
 func (mm *MonitorManager) Start() error {
+	recordNodeMetrics := topology.Instance.FabricEnabled || topology.Instance.FiscoBcosEnabled
+	mm.RecordNodeMetrics = recordNodeMetrics
 	startSteps := []map[string]StartModule{ // step7 进行默认路由的添加
 		{StartAllPerformanceMonitor: StartModule{topology.Instance.FabricEnabled || topology.Instance.ChainMakerEnabled || topology.Instance.FiscoBcosEnabled, mm.StartAllPerformanceMonitor}}, // step8 进行性能的监听
-		{StartEtcdWatch: StartModule{true, mm.StartEtcdWatch}},
-		{StartCaculateMaxHeight: StartModule{true, mm.StartCalculateMaxHeight}},
+		{StartEtcdWatch: StartModule{recordNodeMetrics, mm.StartEtcdWatch}},
+		{StartCaculateMaxHeight: StartModule{topology.Instance.FabricEnabled, mm.StartCalculateMaxHeight}},
 	}
 	err := mm.startSteps(startSteps)
 	if err != nil {
@@ -73,12 +76,15 @@ func (mm *MonitorManager) startSteps(startSteps []map[string]StartModule) (err e
 
 func (mm *MonitorManager) StartAllPerformanceMonitor() error {
 	if _, ok := mm.MonitorManagerStartSteps[StartAllPerformanceMonitor]; ok {
-		monitorManagerLogger.Infof("Already start all performance monitor")
+		monitorManagerLogger.Debugf("Already start all performance monitor")
 		return nil
 	}
 
 	// 启动所有的监测器
 	for _, abstractNode := range topology.Instance.AllChainAbstractNodes {
+		if abstractNode.Type == types.NetworkNodeType_ChainMakerNode {
+			continue
+		}
 		// 获取所有的 chainMakerContainer 的 name
 		performanceMonitor, err := NewInstancePerformanceMonitor(abstractNode,
 			topology.Instance.TopologyStartParams.BlockChainParams.BasicBlockChainParmas.BlockchainType,
@@ -92,7 +98,7 @@ func (mm *MonitorManager) StartAllPerformanceMonitor() error {
 	}
 
 	// 启动 global tx rate
-	chain_api.StartGlobalTxRateRecorder(topology.Instance.TopologyStartParams.BlockChainParams.BasicBlockChainParmas.BlockchainType)
+	benchmark.StartExperiment(topology.Instance.TopologyStartParams.BlockChainParams.BasicBlockChainParmas.BlockchainType)
 
 	// 进行全局的 ticker 启动
 	StartTicker()
@@ -103,7 +109,7 @@ func (mm *MonitorManager) StartAllPerformanceMonitor() error {
 
 func (mm *MonitorManager) StartEtcdWatch() error {
 	if _, ok := mm.MonitorManagerStartSteps[StartEtcdWatch]; ok {
-		monitorManagerLogger.Infof("Already start etcd watch")
+		monitorManagerLogger.Debugf("Already start etcd watch")
 		return nil
 	}
 
@@ -137,6 +143,9 @@ func (mm *MonitorManager) StartEtcdWatch() error {
 
 func (mm *MonitorManager) WatchTimeout() error {
 	for _, abstractNode := range topology.Instance.AllChainAbstractNodes {
+		if abstractNode.Type == types.NetworkNodeType_ChainMakerNode || abstractNode.Type == types.NetworkNodeType_FiscoBcosNode {
+			continue
+		}
 		normalNode, err := abstractNode.GetNormalNodeFromAbstractNode()
 		if err != nil {
 			return fmt.Errorf("get normal node from abstract node error: %v", err)
@@ -161,13 +170,13 @@ func (mm *MonitorManager) WatchTimeout() error {
 					var timeoutCount int64
 					timeInMs, err = strconv.ParseInt(timeStampAndTimeout[0], 10, 64)
 					if err != nil {
-						fmt.Printf("error parse int: %v", err)
+						monitorManagerLogger.Warnf("error parse int: %v", err)
 					}
 					// 解析毫秒时间戳
 					timeStamp := time.Unix(0, timeInMs*int64(time.Millisecond))
 					timeoutCount, err = strconv.ParseInt(timeStampAndTimeout[1], 10, 64)
 					if err != nil {
-						fmt.Printf("error parse int: %v", err)
+						monitorManagerLogger.Warnf("error parse int: %v", err)
 					}
 					// fmt.Printf("time: %v, timeout: %v\n", timeStamp, timeoutCount)
 					// 存储
@@ -189,6 +198,9 @@ func (mm *MonitorManager) WatchTimeout() error {
 
 func (mm *MonitorManager) WatchBlackListCount() error {
 	for _, abstractNode := range topology.Instance.AllChainAbstractNodes {
+		if abstractNode.Type == types.NetworkNodeType_ChainMakerNode || abstractNode.Type == types.NetworkNodeType_FiscoBcosNode {
+			continue
+		}
 		normalNode, err := abstractNode.GetNormalNodeFromAbstractNode()
 		if err != nil {
 			return fmt.Errorf("get normal node from abstract node error: %v", err)
@@ -211,15 +223,15 @@ func (mm *MonitorManager) WatchBlackListCount() error {
 					var blackListCount int64
 					timeInMs, err = strconv.ParseInt(timeStampAndBlackListCount[0], 10, 64)
 					if err != nil {
-						fmt.Printf("error parse int: %v", err)
+						monitorManagerLogger.Warnf("error parse int: %v", err)
 					}
 					// 解析毫秒时间戳
 					timeStamp := time.Unix(0, timeInMs*int64(time.Millisecond))
 					blackListCount, err = strconv.ParseInt(timeStampAndBlackListCount[1], 10, 64)
 					if err != nil {
-						fmt.Printf("error parse int: %v", err)
+						monitorManagerLogger.Warnf("error parse int: %v", err)
 					}
-					fmt.Printf("time: %v, blackListCount: %v\n", timeStamp, blackListCount)
+					monitorManagerLogger.Debugf("time: %v, blackListCount: %v\n", timeStamp, blackListCount)
 					// 存储
 					blackListCountInfo := &BlackListCountInfo{
 						Timestamp:      timeStamp,
@@ -239,6 +251,9 @@ func (mm *MonitorManager) WatchBlackListCount() error {
 
 func (mm *MonitorManager) WatchTcpConnectedAndHalfConnected() error {
 	for _, abstractNode := range topology.Instance.AllChainAbstractNodes {
+		if abstractNode.Type == types.NetworkNodeType_ChainMakerNode {
+			continue
+		}
 		normalNode, err := abstractNode.GetNormalNodeFromAbstractNode()
 		if err != nil {
 			return fmt.Errorf("get normal node from abstract node error: %v", err)
@@ -263,11 +278,11 @@ func (mm *MonitorManager) WatchTcpConnectedAndHalfConnected() error {
 					var tcpHalfConnected int64
 					tcpConnected, err = strconv.ParseInt(tcpConnectedAndHalfConnectedString[0], 10, 64)
 					if err != nil {
-						fmt.Printf("error parse int: %v", err)
+						monitorManagerLogger.Warnf("error parse int: %v", err)
 					}
 					tcpHalfConnected, err = strconv.ParseInt(tcpConnectedAndHalfConnectedString[1], 10, 64)
 					if err != nil {
-						fmt.Printf("error parse int: %v", err)
+						monitorManagerLogger.Warnf("error parse int: %v", err)
 					}
 					tcpConnectedAndHalfConnected := &TcpConnectedAndHalfConnectedInfo{
 						TcpConnected:     tcpConnected,
@@ -289,6 +304,9 @@ func (mm *MonitorManager) WatchTcpConnectedAndHalfConnected() error {
 
 func (mm *MonitorManager) WatchBlockHeight() error {
 	for _, abstractNode := range topology.Instance.AllChainAbstractNodes {
+		if abstractNode.Type == types.NetworkNodeType_ChainMakerNode || abstractNode.Type == types.NetworkNodeType_FiscoBcosNode {
+			continue
+		}
 		normalNode, err := abstractNode.GetNormalNodeFromAbstractNode()
 		if err != nil {
 			return fmt.Errorf("get normal node from abstract node error: %v", err)
@@ -314,13 +332,13 @@ func (mm *MonitorManager) WatchBlockHeight() error {
 					var height int64
 					timeInMs, err = strconv.ParseInt(timeStampAndHeight[0], 10, 64)
 					if err != nil {
-						fmt.Printf("error parse int: %v", err)
+						monitorManagerLogger.Warnf("error parse int: %v", err)
 					}
 					// 解析毫秒时间戳
 					timeStamp := time.Unix(0, timeInMs*int64(time.Millisecond))
 					height, err = strconv.ParseInt(timeStampAndHeight[1], 10, 64)
 					if err != nil {
-						fmt.Printf("error parse int: %v", err)
+						monitorManagerLogger.Warnf("error parse int: %v", err)
 					}
 
 					//fmt.Printf("time: %v, current height: %v\n", time.UnixMilli(timeInMs), height)
@@ -329,7 +347,7 @@ func (mm *MonitorManager) WatchBlockHeight() error {
 						previousTimeStamp = &timeStamp
 					} else {
 						if timeStamp.Before(*previousTimeStamp) {
-							fmt.Printf("received previous timestamp")
+							monitorManagerLogger.Debugf("received previous timestamp")
 						} else {
 							previousTimeStamp = &timeStamp
 						}
@@ -354,7 +372,7 @@ func (mm *MonitorManager) WatchBlockHeight() error {
 
 func (mm *MonitorManager) StartCalculateMaxHeight() error {
 	if _, ok := mm.MonitorManagerStartSteps[StartCaculateMaxHeight]; ok {
-		monitorManagerLogger.Infof("Already start calculate max height")
+		monitorManagerLogger.Debugf("Already start calculate max height")
 		return nil
 	}
 	mm.WaitGroup.Add(1)

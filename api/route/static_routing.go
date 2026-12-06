@@ -62,6 +62,9 @@ func GenerateStaticRoutes(abstractNode *node.AbstractNode, linksMap *map[string]
 			firstLink := (*linksMap)[firstLinkSourceNormal.ContainerName][firstLinkTargetNormal.ContainerName]
 			if firstLink == nil {
 				firstLink = (*linksMap)[firstLinkTargetNormal.ContainerName][firstLinkSourceNormal.ContainerName]
+				if firstLink == nil {
+					return nil, fmt.Errorf("no link between %s and %s", firstLinkSourceNormal.ContainerName, firstLinkTargetNormal.ContainerName)
+				}
 				gateway = firstLink.SourceInterface.SourceIpv4Addr
 			} else {
 				gateway = firstLink.TargetInterface.SourceIpv4Addr
@@ -69,6 +72,9 @@ func GenerateStaticRoutes(abstractNode *node.AbstractNode, linksMap *map[string]
 			finalLink := (*linksMap)[finalLinkSourceNormal.ContainerName][finalLinkTargetNormal.ContainerName]
 			if finalLink == nil {
 				finalLink = (*linksMap)[finalLinkTargetNormal.ContainerName][finalLinkSourceNormal.ContainerName]
+			}
+			if finalLink == nil {
+				return nil, fmt.Errorf("no link between %s and %s", finalLinkSourceNormal.ContainerName, finalLinkTargetNormal.ContainerName)
 			}
 			destinationNetworkSegment = finalLink.NetworkSegmentIPv4
 

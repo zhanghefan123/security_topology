@@ -8,7 +8,6 @@ import (
 	"gonum.org/v1/gonum/graph/simple"
 
 	"zhanghefan123/security_topology/modules/entities/real_entities/atlas/entities"
-	"zhanghefan123/security_topology/utils/extract"
 )
 
 // HierarchyDivision 将同源同目的的路径集合递归分解为不同层级的 segment。
@@ -183,7 +182,7 @@ func FindPathsInVirtualEdge(directedEdge *entities.DirectedEdge, paths []*entiti
 
 // FindConvergencePointsUsingIndegree 更新节点入度并返回入度至少为 2 的汇聚点。
 // ExcessValue 仅用于排序，不能用于识别汇聚点，因为分叉点也可能被多条路径经过。
-// 返回顺序为 ExcessValue 升序；相同时按节点名称中提取的编号升序。
+// 返回顺序为 ExcessValue 升序；相同时按实际节点编号升序。
 func FindConvergencePointsUsingIndegree(directedGraph *simple.DirectedGraph, graphNodeMapping map[string]*entities.Node) []*entities.Node {
 	var convergencePoints []*entities.Node
 	alreadyAddedPoints := make(map[string]struct{})
@@ -212,8 +211,11 @@ func FindConvergencePointsUsingIndegree(directedGraph *simple.DirectedGraph, gra
 		} else if convergencePoints[i].ExcessValue > convergencePoints[j].ExcessValue {
 			return false
 		} else {
-			firstNodeIndex, _ := extract.NumberFromString(convergencePoints[i].NodeName)
-			secondNodeIndex, _ := extract.NumberFromString(convergencePoints[j].NodeName)
+			firstNodeIndex := convergencePoints[i].Index
+			secondNodeIndex := convergencePoints[j].Index
+			if firstNodeIndex == secondNodeIndex {
+				return convergencePoints[i].NodeName < convergencePoints[j].NodeName
+			}
 			return firstNodeIndex < secondNodeIndex
 		}
 	})

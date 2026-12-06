@@ -2,18 +2,21 @@ package route
 
 import (
 	"fmt"
-	"gonum.org/v1/gonum/graph/path"
-	"gonum.org/v1/gonum/graph/simple"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"gonum.org/v1/gonum/graph/path"
+	"gonum.org/v1/gonum/graph/simple"
+
 	"zhanghefan123/security_topology/configs"
 	"zhanghefan123/security_topology/modules/entities/abstract_entities/link"
 	"zhanghefan123/security_topology/modules/entities/abstract_entities/node"
 	"zhanghefan123/security_topology/modules/entities/real_entities/normal_node"
 	"zhanghefan123/security_topology/modules/entities/types"
-	"zhanghefan123/security_topology/utils/dir"
+	"zhanghefan123/security_topology/modules/nodeconfig"
+	fsutil "zhanghefan123/security_topology/utils/fs"
 )
 
 // GenerateSegmentRoutingString 到单个节点的静态路由的生成
@@ -22,10 +25,10 @@ func GenerateSegmentRoutingString(destinationIp string, ipSegmentList *[]string,
 	return fmt.Sprintf("/bin/ip -6 route add %s encap seg6 mode encap segs %s dev %s", destinationIp, result, interfaceName)
 }
 
-// GenerateSegmentRoutingStrings  到所有节点的静态路由的生成
-func GenerateSegmentRoutingStrings(abstractNode *node.AbstractNode, linksMap *map[string]map[string]*link.AbstractLink, graphTmp *simple.DirectedGraph) ([]string, map[string][]string, map[string]int, error) {
+// GenerateSegmentRoutes 生成到其他节点的结构化 SRv6 路由。
+func GenerateSegmentRoutes(abstractNode *node.AbstractNode, linksMap *map[string]map[string]*link.AbstractLink, graphTmp *simple.DirectedGraph) ([]nodeconfig.SRv6Route, map[string][]string, map[string]int, error) {
 	var err error
-	var finalResult []string
+	finalResult := []nodeconfig.SRv6Route{}
 	var destinationIpv6AddressMapping = map[string][]string{}
 	var destinationPathLengthMapping = map[string]int{}
 	shortestPath := path.DijkstraFrom(abstractNode, graphTmp)
@@ -52,7 +55,8 @@ func GenerateSegmentRoutingStrings(abstractNode *node.AbstractNode, linksMap *ma
 			ipSegmentList := make([]string, 0)
 			// 在这里进行路由的计算
 			hopList, _ := shortestPath.To(currentDestination.ID())
-			if len(hopList) == 2 {
+			serviceEndpoint := unifiedNodeRole(currentDestinationNormal.Type) != ""
+			if len(hopList) < 2 || (len(hopList) == 2 && !serviceEndpoint) {
 				continue
 			}
 			// 出接口的名称
@@ -109,10 +113,17 @@ func GenerateSegmentRoutingStrings(abstractNode *node.AbstractNode, linksMap *ma
 				}
 			}
 
+			// The inner destination is a stable /128 on the receiving node.
+			// Keep physical interface addresses as SIDs, including the final hop.
+			// Unlike an interface destination, this also permits a direct-neighbor
+			// encap route without routing the outer SID back into the same policy.
+			if serviceEndpoint {
+				destination = nodeconfig.SRv6Service(int(currentDestinationNormal.Type), currentDestinationNormal.Id)
+				destinationIpv6AddressMapping[currentDestinationNormal.ContainerName] = []string{destination, "lo"}
+			}
 			destinationPathLengthMapping[currentDestinationNormal.ContainerName] = len(ipSegmentList)
 
-			generateIpRouteString := GenerateSegmentRoutingString(destination, &ipSegmentList, outputInterfaceName)
-			finalResult = append(finalResult, generateIpRouteString)
+			finalResult = append(finalResult, nodeconfig.SRv6Route{Destination: destination, Segments: ipSegmentList, Interface: outputInterfaceName})
 		}
 	}
 	return finalResult, destinationIpv6AddressMapping, destinationPathLengthMapping, nil
@@ -125,7 +136,7 @@ func WriteSegmentRoutingStringsIntoFile(containerName string, IPRouteStringList 
 	// route dir 文件的位置
 	outputDir := filepath.Join(simulationDir, containerName, "route")
 	// 进行文件夹的生成
-	err = dir.Generate(outputDir)
+	err = fsutil.Generate(outputDir)
 	if err != nil {
 		return fmt.Errorf("write route error: %w", err)
 	}
@@ -161,7 +172,7 @@ func WriteIpv6DestinationMappingIntoFile(containerName string, mapping map[strin
 	// 文件的路径
 	filePath := filepath.Join(outputDir, "ipv6_destination.txt")
 	// 进行文件夹的生成
-	err := dir.Generate(outputDir)
+	err := fsutil.Generate(outputDir)
 	if err != nil {
 		return fmt.Errorf("cannot generate output dir: %w", err)
 	}
@@ -195,7 +206,7 @@ func WriteDestinationPathLengthMappingIntoFile(containerName string, destination
 	// route dir 文件的位置
 	outputDir := filepath.Join(simulationDir, containerName, "route")
 	// 进行文件夹的生成
-	err = dir.Generate(outputDir)
+	err = fsutil.Generate(outputDir)
 	if err != nil {
 		return fmt.Errorf("write route error: %w", err)
 	}
@@ -227,17 +238,20 @@ func WriteDestinationPathLengthMappingIntoFile(containerName string, destination
 
 // CalculateAndWriteSegmentRoute 进行到其他节点的段路由的计算
 func CalculateAndWriteSegmentRoute(abstractNode *node.AbstractNode, linksMap *map[string]map[string]*link.AbstractLink, graphTmp *simple.DirectedGraph) error {
-	var err error
+	normalNode, err := abstractNode.GetNormalNodeFromAbstractNode()
+	if err != nil {
+		return err
+	}
+	if unifiedNodeRole(normalNode.Type) != "" {
+		return PopulateSRv6(abstractNode, linksMap, graphTmp)
+	}
+
 	var ipRouteStrings []string
 	var destinationIpv6AddressMapping map[string][]string
 	var destinationPathLengthMapping map[string]int
 	ipRouteStrings, destinationIpv6AddressMapping, destinationPathLengthMapping, err = GenerateSegmentRoutingStrings(abstractNode, linksMap, graphTmp)
 	if err != nil {
 		return fmt.Errorf("generate segment routing strings failed: %w", err)
-	}
-	normalNode, err := abstractNode.GetNormalNodeFromAbstractNode()
-	if err != nil {
-		return fmt.Errorf("get normal node from abstract node failed: %w", err)
 	}
 	err = WriteSegmentRoutingStringsIntoFile(normalNode.ContainerName, ipRouteStrings)
 	if err != nil {
@@ -253,4 +267,16 @@ func CalculateAndWriteSegmentRoute(abstractNode *node.AbstractNode, linksMap *ma
 		return fmt.Errorf("write destination path length mapping failed: %w", err)
 	}
 	return nil
+}
+
+func GenerateSegmentRoutingStrings(abstractNode *node.AbstractNode, linksMap *map[string]map[string]*link.AbstractLink, graphTmp *simple.DirectedGraph) ([]string, map[string][]string, map[string]int, error) {
+	routes, destinations, lengths, err := GenerateSegmentRoutes(abstractNode, linksMap, graphTmp)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	commands := []string{}
+	for _, r := range routes {
+		commands = append(commands, GenerateSegmentRoutingString(r.Destination, &r.Segments, r.Interface))
+	}
+	return commands, destinations, lengths, nil
 }

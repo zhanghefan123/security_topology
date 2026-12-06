@@ -6,17 +6,18 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"zhanghefan123/security_topology/utils/progress_bar"
+
+	"zhanghefan123/security_topology/utils/terminal"
 )
 
 func TestProgressBar(t *testing.T) {
-	progressBar := progress_bar.NewProgressBar(100, "test")
+	progressBar := terminal.NewProgressBar(100, "test")
 	waitGroup := sync.WaitGroup{}
 	waitGroup.Add(100)
 	for i := 0; i < 100; i++ {
 		go func() {
 			time.Sleep(time.Duration(rand.Intn(1000)) * time.Millisecond)
-			progress_bar.Add(progressBar, 1)
+			terminal.Add(progressBar, 1)
 			waitGroup.Done()
 		}()
 	}

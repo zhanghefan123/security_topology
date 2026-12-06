@@ -10,10 +10,11 @@ import (
 	"zhanghefan123/security_topology/configs"
 	"zhanghefan123/security_topology/modules/entities/real_entities/nodes"
 	"zhanghefan123/security_topology/modules/entities/types"
+	"zhanghefan123/security_topology/modules/logger"
 )
 
 // CreateFabricOrderNode 创建 CreateFabriOrderNode
-func CreateFabricOrderNode(client *docker.Client, fabricOrderNode *nodes.FabricOrderNode, graphNodeId int) error {
+func CreateFabricOrderNode(ctx context.Context, client *docker.Client, fabricOrderNode *nodes.FabricOrderNode, graphNodeId int) error {
 	// 1. 检查状态
 	if fabricOrderNode.Status != types.NetworkNodeStatus_Logic {
 		return fmt.Errorf("fabric orderer node not in logic status cannot create")
@@ -21,7 +22,7 @@ func CreateFabricOrderNode(client *docker.Client, fabricOrderNode *nodes.FabricO
 
 	firstInterfaceName := fabricOrderNode.Interfaces[0].IfName
 	firstInterfaceAddress := fabricOrderNode.Interfaces[0].SourceIpv4Addr[:len(fabricOrderNode.Interfaces[0].SourceIpv4Addr)-3]
-	fmt.Printf("Node Name: %s Addr: %s \n", fabricOrderNode.ContainerName, firstInterfaceAddress)
+	logger.GetLogger("CONTAINER").Debugf("Node Name: %s Addr: %s \n", fabricOrderNode.ContainerName, firstInterfaceAddress)
 
 	// 2. 创建 sysctls
 	sysctls := map[string]string{
@@ -203,14 +204,7 @@ func CreateFabricOrderNode(client *docker.Client, fabricOrderNode *nodes.FabricO
 		DNS: []string{configs.TopConfiguration.BackendServiceConfig.LocalNetworkAddress},
 	}
 	// 10. 进行容器的创建
-	response, err := client.ContainerCreate(
-		context.Background(),
-		containerConfig,
-		hostConfig,
-		nil,
-		nil,
-		fabricOrderNode.ContainerName,
-	)
+	response, err := createContainer(ctx, client, containerConfig, hostConfig, fabricOrderNode.ContainerName)
 	if err != nil {
 		return fmt.Errorf("create fabric orderer node failed %v", err)
 	}

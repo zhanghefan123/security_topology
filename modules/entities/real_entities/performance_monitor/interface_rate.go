@@ -12,18 +12,16 @@ import (
 func InterfaceRate(pm *PerformanceMonitor) error {
 	content, err := ReadNetworkInterfaceFile(pm.NormalNode.Pid)
 	if err != nil {
-		fmt.Printf("ReadNetworkInterfaceFile error: %v\n", err)
-		if len(pm.TimeList) == pm.FixedLength {
-			pm.InterfaceRateList = pm.InterfaceRateList[1:]
-			pm.InterfaceRateList = append(pm.InterfaceRateList, pm.InterfaceRateList[len(pm.InterfaceRateList)-1])
-		} else {
-			if len(pm.InterfaceRateList) != 0 {
-				pm.InterfaceRateList = append(pm.InterfaceRateList, pm.InterfaceRateList[len(pm.InterfaceRateList)-1])
-			} else {
-				pm.InterfaceRateList = append(pm.InterfaceRateList, 0)
-			}
+		lastRate := 0.0
+		if len(pm.InterfaceRateList) > 0 {
+			lastRate = pm.InterfaceRateList[len(pm.InterfaceRateList)-1]
 		}
-		pm.InterfaceRateListAll = append(pm.InterfaceRateListAll, pm.InterfaceRateListAll[len(pm.InterfaceRateListAll)-1])
+		if len(pm.TimeList) == pm.FixedLength {
+			pm.InterfaceRateList = append(pm.InterfaceRateList[1:], lastRate)
+		} else {
+			pm.InterfaceRateList = append(pm.InterfaceRateList, lastRate)
+		}
+		pm.InterfaceRateListAll = append(pm.InterfaceRateListAll, lastRate)
 		return nil
 	}
 	networkInterfaceLines := strings.Split(content, "\n")

@@ -14,7 +14,8 @@ enum NodeMaliciousActionType {
 
 enum SimNetworkNodeType {
   EndHost = 0;
-  NormalRouter = 1;
+  reserved 1;
+  reserved "NormalRouter";
   PathValidationRouter = 2;
 }
 

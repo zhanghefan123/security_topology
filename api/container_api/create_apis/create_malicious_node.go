@@ -12,7 +12,7 @@ import (
 	"zhanghefan123/security_topology/modules/entities/types"
 )
 
-func CreateMaliciousNode(client *docker.Client, maliciousNode *nodes.MaliciousNode) error {
+func CreateMaliciousNode(ctx context.Context, client *docker.Client, maliciousNode *nodes.MaliciousNode) error {
 	// 1. 检查状态
 	if maliciousNode.Status != types.NetworkNodeStatus_Logic {
 		return fmt.Errorf("malicious node not in logic status cannot create")
@@ -93,14 +93,7 @@ func CreateMaliciousNode(client *docker.Client, maliciousNode *nodes.MaliciousNo
 	}
 
 	// 8. 进行容器的创建
-	response, err := client.ContainerCreate(
-		context.Background(),
-		containerConfig,
-		hostConfig,
-		nil,
-		nil,
-		maliciousNode.ContainerName,
-	)
+	response, err := createContainer(ctx, client, containerConfig, hostConfig, maliciousNode.ContainerName)
 	if err != nil {
 		return fmt.Errorf("create malicious node failed %v", err)
 	}

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "fingerprint": "62235ecc06fe366a6575710803112d9317bec4505a907570936141fd4d91755a",
+  "files": {
+    "batches.csv": "061541bea4a8e7f4bf9a069efe600256c42c961d9905962150e41874406cb471",
+    "detail/path_counts.csv": "6457af916579a98195a402d5fcf17ed02def267f491eb0618c01f7338ddf9509",
+    "detail/regret_versions.jsonl": "2366b2b3939b6dab71caf49229327b11b87db10e9b40c3e4ed4e104d59ed77f2",
+    "experiment_parameters.json": "570d4cfd001970387a444132b3c2534009fd98348c2f35f88b830bd6c6a8bd09",
+    "learning.csv": "350ffaad5388cfde64b59cdb2b2d70348f7e6da135fcd5db80e3bce7b125ddea",
+    "receiver_summary.json": "5da168bb69dd348d7121398e73f216c11ca9fdc8c6735b67d72185564cba42ee",
+    "regret_summary.json": "c727f4246dc28b7d8f45896b572f75b08a7071de5cc12750c133501a11875c4d",
+    "regret_windows.csv": "3ddf92977543feff609cfd208fc7211f48f12bcb5a7c77b6452c5ee18195425f",
+    "sender_summary.json": "b0f8f494dfa08598f37786fa59213ccc9b9269344fbbc7848316f03a84081174"
+  }
+}

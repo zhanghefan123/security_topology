@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"zhanghefan123/security_topology/utils/progress_bar"
+
+	"zhanghefan123/security_topology/utils/terminal"
 )
 
 type Satellite struct {
@@ -34,7 +35,7 @@ func Core() error {
 	// 创建 progressBar 描述
 	description := fmt.Sprintf("%20s", "start satellites")
 	// 创建 progressBar
-	progressBar := progress_bar.NewProgressBar(satelliteNumber, description)
+	progressBar := terminal.NewProgressBar(satelliteNumber, description)
 	// 创建等待组
 	waitGroup := sync.WaitGroup{}
 	// 为等待组添加任务
@@ -66,7 +67,7 @@ func Core() error {
 				}
 				// 如果都没有错误那么才会进行任务完成 + 1 以及进度条 + 1
 				waitGroup.Done()
-				progress_bar.Add(progressBar, 1)
+				terminal.Add(progressBar, 1)
 			}
 		}()
 	}

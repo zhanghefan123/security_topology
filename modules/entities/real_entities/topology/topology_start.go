@@ -4,89 +4,63 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
+
 	"zhanghefan123/security_topology/api/container_api"
-	"zhanghefan123/security_topology/api/multithread"
+	"zhanghefan123/security_topology/api/link_api"
 	"zhanghefan123/security_topology/configs"
-	"zhanghefan123/security_topology/modules/entities/abstract_entities/link"
 	"zhanghefan123/security_topology/modules/entities/abstract_entities/node"
 	"zhanghefan123/security_topology/modules/entities/real_entities/services/etcd"
 	"zhanghefan123/security_topology/modules/entities/types"
-	"zhanghefan123/security_topology/utils/execute"
-	"zhanghefan123/security_topology/utils/file"
+	"zhanghefan123/security_topology/modules/lifecycle/steps"
+	fsutil "zhanghefan123/security_topology/utils/fs"
+	"zhanghefan123/security_topology/utils/process"
 )
 
 const (
 	StartEtcdService                = "StartEtcdService"
 	GenerateNodesVethPairs          = "GenerateNodesVethPairs"
 	StartNodeContainers             = "StartNodeContainers"
+	CheckNodeProcesses              = "CheckNodeProcesses"
+	PublishNetworkReady             = "PublishNetworkReady"
+	WaitNodeServices                = "WaitNodeServices"
 	SetVethNameSpaces               = "SetVethNameSpaces"
 	SetLinkParameters               = "SetLinkParameters"
-	StoreToEtcd                     = "StoreToEtcd"
+	SetStaticIPv4Neighbors          = "SetStaticIPv4Neighbors"
 	UpdateHosts                     = "UpdateHosts"
 	AddDefaultRouteToFirstInterface = "AddDefaultRouteToFirstInterface"
 )
 
-type StartFunction func() error
-
-type StartModule struct {
-	start         bool          // 是否启动
-	startFunction StartFunction // 相应的启动函数
-}
-
 // Start 启动
 func (t *Topology) Start() error {
-	startSteps := []map[string]StartModule{
-		{StartEtcdService: StartModule{true, t.StartEtcdService}},
-		{StoreToEtcd: StartModule{true, t.StoreToEtcd}},                                                    // step1 将要存储的东西放到 etcd 之中
-		{GenerateNodesVethPairs: StartModule{true, t.GenerateNodesVethPairs}},                              // step2 先创建 veth pair 然后改变链路的命名空间
-		{StartNodeContainers: StartModule{true, t.StartNodeContainers}},                                    // step3 一定要在 step1 之后，因为创建了容器后才有命名空间
-		{SetVethNameSpaces: StartModule{true, t.SetVethNamespaces}},                                        // step4 一定要在 step2 之后，因为创建了容器才能设置 veth 的 namespace
-		{SetLinkParameters: StartModule{true, t.SetLinkParameters}},                                        // step5 进行链路属性的设置
-		{UpdateHosts: StartModule{t.FabricEnabled, t.UpdateHosts}},                                         // step6 进行 hosts 文件的更新, 只有启动了 fabric 之后才需要进行 hosts 文件的更新
-		{AddDefaultRouteToFirstInterface: StartModule{t.FabricEnabled, t.AddDefaultRouteToFirstInterface}}, // step7 进行默认路由的添加
+	startSteps := []steps.Step{
+		{Name: StartEtcdService, Enabled: true, Run: t.StartEtcdService},
+		{Name: GenerateNodesVethPairs, Enabled: true, Run: t.GenerateNodesVethPairs},
+		{Name: StartNodeContainers, Enabled: true, Run: t.StartNodeContainers},
+		{Name: CheckNodeProcesses, Enabled: true, Run: t.checkNodeProcesses},
+		// 容器启动后才能将 veth 放入对应的网络命名空间。
+		{Name: SetVethNameSpaces, Enabled: true, Run: t.SetVethNamespaces},
+		{Name: SetLinkParameters, Enabled: true, Run: t.SetLinkParameters},
+		{Name: SetStaticIPv4Neighbors, Enabled: t.TopologyStartParams.PathValidationParams.SecPathMabConfig.Enabled, Run: t.SetStaticIPv4Neighbors},
+		{Name: UpdateHosts, Enabled: t.FabricEnabled, Run: t.UpdateHosts},
+		{Name: AddDefaultRouteToFirstInterface, Enabled: t.FabricEnabled, Run: t.AddDefaultRouteToFirstInterface},
+		{Name: PublishNetworkReady, Enabled: true, Run: t.publishNetworkReady},
+		{Name: WaitNodeServices, Enabled: true, Run: t.waitNodeServices},
 	}
-	err := t.startSteps(startSteps)
+	if t.chainMakerUsesNativeP2P() {
+		startSteps = append(startSteps, steps.Step{Name: WaitChainMakerP2P, Enabled: true, Run: t.waitChainMakerP2P})
+	}
+	err := t.runSteps("start", startSteps)
 	if err != nil {
-		return fmt.Errorf("constellation start error: %w", err)
+		return t.startupFailure(fmt.Errorf("topology start error: %w", err))
 	}
 	return nil
 }
 
-// startStepsNum 获取启动的模块的数量
-func (t *Topology) startStepsNum(startSteps []map[string]StartModule) int {
-	result := 0
-	for _, startStep := range startSteps {
-		for _, startModule := range startStep {
-			if startModule.start {
-				result += 1
-			}
-		}
-	}
-	return result
-}
-
-// startSteps 调用所有的启动方法
-func (t *Topology) startSteps(startSteps []map[string]StartModule) (err error) {
-	moduleNum := t.startStepsNum(startSteps)
-	for idx, startStep := range startSteps {
-		for name, startModule := range startStep {
-			// 判断是否需要进行启动, 如果要进行启动，再调用
-			if startModule.start {
-				if err = startModule.startFunction(); err != nil {
-					topologyLogger.Errorf("start step [%s] failed, %s", name, err)
-					return err
-				}
-				topologyLogger.Infof("BASE START STEP (%d/%d) => start step [%s] success)", idx+1, moduleNum, name)
-			}
-		}
-	}
-	return
-}
-
 func (t *Topology) UpdateHosts() error {
 	if _, ok := t.topologyStartSteps[UpdateHosts]; ok {
-		topologyLogger.Infof("UpdateHosts is already running")
+		topologyLogger.Debugf("UpdateHosts is already running")
 		return nil
 	}
 
@@ -98,10 +72,13 @@ func (t *Topology) UpdateHosts() error {
 	}
 	allLines := strings.Split(string(data), "\n")
 
-	// 2. 删除所有包含 example.com 的行
+	// 2. 删除之前由本工具写入的 fabric 映射行 (orderer/peer)，避免残留旧 IP 映射；
+	//    只删除形如 "<ip> orderer<id>.example.com" / "<ip> peer<id>.org<id>.example.com" 的行，
+	//    不触碰其它包含 example.com 的行
+	fabricHostLine := regexp.MustCompile(`^\S+\s+(orderer\d+\.example\.com|peer\d+\.org\d+\.example\.com)\s*$`)
 	var newLines []string
 	for _, line := range allLines {
-		if !strings.Contains(line, "example.com") {
+		if !fabricHostLine.MatchString(line) {
 			newLines = append(newLines, line)
 		}
 	}
@@ -110,7 +87,7 @@ func (t *Topology) UpdateHosts() error {
 	for _, ordererNode := range t.FabricOrdererNodes {
 		orderString := fmt.Sprintf("orderer%d.example.com", ordererNode.Id)
 		firstIpAddressWithPrefix := ordererNode.Interfaces[0].SourceIpv4Addr
-		firstIpAddress := firstIpAddressWithPrefix[:len(firstIpAddressWithPrefix)-3]
+		firstIpAddress := strings.SplitN(firstIpAddressWithPrefix, "/", 2)[0]
 		newLines = append(newLines, fmt.Sprintf("%s %s", firstIpAddress, orderString))
 	}
 
@@ -118,13 +95,13 @@ func (t *Topology) UpdateHosts() error {
 	for _, peerNode := range t.FabricPeerNodes {
 		peerString := fmt.Sprintf("peer0.org%d.example.com", peerNode.Id)
 		firstIpAddressWithPrefix := peerNode.Interfaces[0].SourceIpv4Addr
-		firstIpAddress := firstIpAddressWithPrefix[:len(firstIpAddressWithPrefix)-3]
+		firstIpAddress := strings.SplitN(firstIpAddressWithPrefix, "/", 2)[0]
 		newLines = append(newLines, fmt.Sprintf("%s %s", firstIpAddress, peerString))
 	}
 
 	// 5. 将所有的行写回文件之中
 	newData := strings.Join(newLines, "\n")
-	err = file.WriteStringIntoFile(hostsFilePath, newData) // 进行截断式的写入
+	err = fsutil.WriteStringIntoFile(hostsFilePath, newData) // 进行截断式的写入
 	if err != nil {
 		return fmt.Errorf("write hosts file failed, %s", err.Error())
 	}
@@ -136,7 +113,7 @@ func (t *Topology) UpdateHosts() error {
 // StartEtcdService 开启 etcd 服务
 func (t *Topology) StartEtcdService() error {
 	if _, ok := t.topologyStartSteps[StartEtcdService]; ok {
-		topologyLogger.Infof("StartEtcdService is already running")
+		topologyLogger.Debugf("StartEtcdService is already running")
 		return nil
 	}
 
@@ -160,17 +137,17 @@ func (t *Topology) StartEtcdService() error {
 	containerCreateParameter := &container_api.ContainerCreateParameter{
 		AbstractNode: t.abstractEtcdService,
 	}
-	err := container_api.CreateContainer(t.client, containerCreateParameter)
+	err := container_api.CreateContainer(context.Background(), t.client, containerCreateParameter)
 	if err != nil {
 		return fmt.Errorf("create etcd container failed, %s", err.Error())
 	}
-	err = container_api.StartContainer(t.client, t.abstractEtcdService)
+	err = container_api.StartContainer(context.Background(), t.client, t.abstractEtcdService)
 	if err != nil {
 		return fmt.Errorf("start etcd container failed, %s", err.Error())
 	}
 
 	t.topologyStartSteps[StartEtcdService] = struct{}{}
-	topologyLogger.Infof("execute start etcd service")
+	topologyLogger.Debugf("execute start etcd service")
 
 	return nil
 }
@@ -178,131 +155,76 @@ func (t *Topology) StartEtcdService() error {
 // GenerateNodesVethPairs 进行节点之间的 veth pairs 的生成
 func (t *Topology) GenerateNodesVethPairs() error {
 	if _, ok := t.topologyStartSteps[GenerateNodesVethPairs]; ok {
-		topologyLogger.Infof("GenerateNodesVethPairs is already running")
+		topologyLogger.Debugf("GenerateNodesVethPairs is already running")
 		return nil
 	}
-	description := fmt.Sprintf("%20s", "generate veth pairs")
-	var taskFunc multithread.TaskFunc[*link.AbstractLink] = func(link *link.AbstractLink) error {
-		err := link.GenerateVethPair()
-		if err != nil {
-			return err
-		}
-		return nil
+	settings := configs.TopConfiguration.StartTopologyParams.ServicesConfig.LinkSetup
+	if err := link_api.GenerateVethPairs(context.Background(), t.Links, settings, nil); err != nil {
+		return err
 	}
-
 	t.topologyStartSteps[GenerateNodesVethPairs] = struct{}{}
-	topologyLogger.Infof("generate nodes veth pairs")
-
-	return multithread.RunInMultiThread[*link.AbstractLink](description, taskFunc, t.Links)
+	return nil
 }
 
 // StartNodeContainers 启动节点容器
 func (t *Topology) StartNodeContainers() error {
 	if _, ok := t.topologyStartSteps[StartNodeContainers]; ok {
-		topologyLogger.Infof("StartNodeContainers is already running")
+		topologyLogger.Debugf("StartNodeContainers is already running")
 		return nil
 	}
-	description := fmt.Sprintf("%20s", "start nodes")
-	var taskFunc multithread.TaskFunc[*node.AbstractNode] = func(node *node.AbstractNode) error {
-		containerCreateParam := &container_api.ContainerCreateParameter{
-			AbstractNode: node,
-		}
-		if node.Type == types.NetworkNodeType_LirNode {
-			containerCreateParam.NumberOfNodes = len(t.LirNodes)
-		}
-		err := container_api.CreateContainer(t.client, containerCreateParam)
-		if err != nil {
-			return err
-		}
-		err = container_api.StartContainer(t.client, node)
-		if err != nil {
-			return err
-		}
-		return nil
+	if err := t.prepareNetworkStartup(); err != nil {
+		return err
 	}
-
+	settings := configs.TopConfiguration.StartTopologyParams.ServicesConfig.ContainerStart
+	if err := container_api.StartContainers(context.Background(), "start nodes", t.client, t.AllAbstractNodes, settings); err != nil {
+		return err
+	}
 	t.topologyStartSteps[StartNodeContainers] = struct{}{}
-	topologyLogger.Infof("execute start node containers")
-
-	return multithread.RunInMultiThread(description, taskFunc, t.AllAbstractNodes)
+	return nil
 }
 
 // SetVethNamespaces 设置 veth 命名空间
 func (t *Topology) SetVethNamespaces() error {
 	if _, ok := t.topologyStartSteps[SetVethNameSpaces]; ok {
-		topologyLogger.Infof("SetVethNameSpaces is already running")
+		topologyLogger.Debugf("SetVethNameSpaces is already running")
 		return nil
 	}
-	// 描述
-	description := fmt.Sprintf("%20s", "set veth namespaces")
-	// 每个节点执行的函数
-	var taskFunc multithread.TaskFunc[*node.AbstractNode] = func(node *node.AbstractNode) error {
-		normalNode, err := node.GetNormalNodeFromAbstractNode()
-		if err != nil {
-			return err
-		}
-		// 进行 veth 命名空间的设置
-		err = normalNode.SetVethNamespace()
-		if err != nil {
-			return err
-		}
-		return nil
+	settings := configs.TopConfiguration.StartTopologyParams.ServicesConfig.LinkSetup
+	if err := link_api.SetVethNamespaces(context.Background(), t.AllAbstractNodes, settings); err != nil {
+		return err
 	}
-
 	t.topologyStartSteps[SetVethNameSpaces] = struct{}{}
-	topologyLogger.Infof("execute set veth namespaces")
-
-	return multithread.RunInMultiThread(description, taskFunc, t.AllAbstractNodes)
+	return nil
 }
 
 // SetLinkParameters 进行链路属性的设置
 func (t *Topology) SetLinkParameters() error {
 	if _, ok := t.topologyStartSteps[SetLinkParameters]; ok {
-		topologyLogger.Infof("SetLinkParameters is already running")
+		topologyLogger.Debugf("SetLinkParameters is already running")
 		return nil
 	}
-	// 描述
-	description := fmt.Sprintf("%20s", "set link parameters")
-	var taskFunc multithread.TaskFunc[*link.AbstractLink] = func(absLink *link.AbstractLink) error {
-		err := absLink.SetLinkParams()
-		if err != nil {
-			return fmt.Errorf("set link params failed: %w", err)
-		}
-		return nil
+	settings := configs.TopConfiguration.StartTopologyParams.ServicesConfig.LinkSetup
+	if err := link_api.SetLinkParameters(context.Background(), t.Links, settings); err != nil {
+		return err
 	}
-
 	t.topologyStartSteps[SetLinkParameters] = struct{}{}
-	topologyLogger.Infof("execute set link parameters")
-	return multithread.RunInMultiThread(description, taskFunc, t.Links)
+	return nil
 }
 
-func (t *Topology) StoreToEtcd() error {
-	if _, ok := t.topologyStartSteps[StoreToEtcd]; ok {
-		topologyLogger.Infof("StoreToEtcd is already running")
-		return nil
+// SetStaticIPv4Neighbors 必须在拓扑报告就绪之前成功，覆盖全部候选链路及反向 ACK。
+// 组内复用网络命名空间时保留映射；销毁接口时由内核一并回收。
+func (t *Topology) SetStaticIPv4Neighbors() error {
+	settings := configs.TopConfiguration.StartTopologyParams.ServicesConfig.LinkSetup
+	if err := link_api.SetPermanentIPv4Neighbors(context.Background(), t.Links, settings); err != nil {
+		return err
 	}
-
-	startDefenceKey := "start_defence"
-	if t.TopologyStartParams.BlockChainParams.BasicBlockChainParmas.StartDefence {
-		_, err := t.EtcdClient.Put(context.Background(), startDefenceKey, "true")
-		if err != nil {
-			return fmt.Errorf("set start defence failed: %w", err)
-		}
-	} else {
-		_, err := t.EtcdClient.Put(context.Background(), startDefenceKey, "false")
-		if err != nil {
-			return fmt.Errorf("set start defence failed: %w", err)
-		}
-	}
-
-	t.topologyStartSteps[StoreToEtcd] = struct{}{}
-	topologyLogger.Infof("execute store to etcd")
+	t.topologyStartSteps[SetStaticIPv4Neighbors] = struct{}{}
 	return nil
 }
 
 func (t *Topology) AddDefaultRouteToFirstInterface() error {
 	if _, ok := t.topologyStartSteps[AddDefaultRouteToFirstInterface]; ok {
-		topologyLogger.Infof("Add default route is already running")
+		topologyLogger.Debugf("Add default route is already running")
 		return nil
 	}
 
@@ -314,9 +236,9 @@ func (t *Topology) AddDefaultRouteToFirstInterface() error {
 			return err
 		}
 		firstInterface := normalNode.Interfaces[0]
-		addRouteCommand := fmt.Sprintf("add -host %s gw %s", firstInterface.SourceIpv4Addr[:len(firstInterface.SourceIpv4Addr)-3], normalNode.DockerZeroNetworkAddress)
-		fmt.Println(addRouteCommand)
-		err = execute.Command("route", strings.Split(addRouteCommand, " "))
+		addRouteCommand := fmt.Sprintf("add -host %s gw %s", strings.SplitN(firstInterface.SourceIpv4Addr, "/", 2)[0], normalNode.DockerZeroNetworkAddress)
+		topologyLogger.Debug(addRouteCommand)
+		err = process.Command("route", strings.Split(addRouteCommand, " "))
 		if err != nil {
 			return fmt.Errorf("add default route failed: %w", err)
 		}
@@ -324,6 +246,6 @@ func (t *Topology) AddDefaultRouteToFirstInterface() error {
 	// ----------------------------------------------------------------
 
 	t.topologyStartSteps[AddDefaultRouteToFirstInterface] = struct{}{}
-	topologyLogger.Infof("execute add default route")
+	topologyLogger.Debugf("execute add default route")
 	return nil
 }

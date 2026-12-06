@@ -30,13 +30,12 @@ type PerformanceMonitor struct {
 	BlockHeightPercentageList []float64 // 区块高度占比
 	BlackListCountList        []int     // 黑名单长度变化
 
-	InterfaceRateListAll          []float64 // 接口速率总表
-	BlockHeightPercentageListAll  []float64 // 区块高度占比总表
-	BlockHeightDifferentListAll   []float64 // 和最高的区块高度的差异 (统计的粒度不够)
-	BlockHeightListAll            []float64 // 区块的高度
-	DownloadingQueueLengthListAll []int     // 下载队列长度 (fisco bcos 专属)
-	RequestTimeoutListAll         []int     // 请求超时列表总量
-	BlackListCountListAll         []int     // 黑名单长度变化总列表
+	InterfaceRateListAll         []float64 // 接口速率总表
+	BlockHeightPercentageListAll []float64 // 区块高度占比总表
+	BlockHeightDifferentListAll  []float64 // 和最高的区块高度的差异 (统计的粒度不够)
+	BlockHeightListAll           []float64 // 区块的高度
+	RequestTimeoutListAll        []int     // 请求超时列表总量
+	BlackListCountListAll        []int     // 黑名单长度变化总列表
 
 	FixedLength  int            // 队列的长度
 	StopChannel  chan struct{}  // 停止channel
@@ -54,6 +53,9 @@ type PerformanceMonitor struct {
 // NewInstancePerformanceMonitor 创建新的接口监听器
 func NewInstancePerformanceMonitor(abstractNode *node.AbstractNode, chainType types.ChainType,
 	allChainMakerContainerNames []string, allFabricOrderContainerNames []string, allFiscoBcosContainerNames []string) (*PerformanceMonitor, error) {
+	if abstractNode.Type == types.NetworkNodeType_ChainMakerNode {
+		return nil, fmt.Errorf("ChainMaker node history is disabled; use node snapshots")
+	}
 	normalNode, err := abstractNode.GetNormalNodeFromAbstractNode()
 	if err != nil {
 		return nil, fmt.Errorf("GetNormalNodeFromAbstractNode failed: %w", err)
@@ -80,13 +82,12 @@ func NewInstancePerformanceMonitor(abstractNode *node.AbstractNode, chainType ty
 
 		BlockHeightPercentageList: make([]float64, 0),
 
-		InterfaceRateListAll:          make([]float64, 0),
-		BlockHeightPercentageListAll:  make([]float64, 0),
-		BlockHeightDifferentListAll:   make([]float64, 0),
-		BlockHeightListAll:            make([]float64, 0),
-		DownloadingQueueLengthListAll: make([]int, 0),
-		RequestTimeoutListAll:         make([]int, 0),
-		BlackListCountListAll:         make([]int, 0),
+		InterfaceRateListAll:         make([]float64, 0),
+		BlockHeightPercentageListAll: make([]float64, 0),
+		BlockHeightDifferentListAll:  make([]float64, 0),
+		BlockHeightListAll:           make([]float64, 0),
+		RequestTimeoutListAll:        make([]int, 0),
+		BlackListCountListAll:        make([]int, 0),
 
 		FixedLength:  10,
 		StopChannel:  make(chan struct{}), // 在启动之后会进行赋值
@@ -99,9 +100,9 @@ func NewInstancePerformanceMonitor(abstractNode *node.AbstractNode, chainType ty
 		AllFiscoBcosContainerNames:   allFiscoBcosContainerNames,
 		AllChainContainerNames:       make([]string, 0),
 	}
-	performanceMonitor.AllChainContainerNames = append(performanceMonitor.AllChainMakerContainerNames, allChainMakerContainerNames...)
-	performanceMonitor.AllChainContainerNames = append(performanceMonitor.AllChainMakerContainerNames, allFabricOrderContainerNames...)
+	performanceMonitor.AllChainContainerNames = append(performanceMonitor.AllChainContainerNames, allChainMakerContainerNames...)
+	performanceMonitor.AllChainContainerNames = append(performanceMonitor.AllChainContainerNames, allFabricOrderContainerNames...)
 	performanceMonitor.AllChainContainerNames = append(performanceMonitor.AllChainContainerNames, allFiscoBcosContainerNames...)
-	PerformanceMonitorMapping[normalNode.ContainerName] = performanceMonitor
+	setPerformanceMonitor(normalNode.ContainerName, performanceMonitor)
 	return performanceMonitor, nil
 }

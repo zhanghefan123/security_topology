@@ -1,0 +1,8 @@
+**
+!build/
+!build/fisco-bcos-air/
+!build/fisco-bcos-air/fisco-bcos
+!tools/
+!tools/.ci/
+!tools/.ci/resources/
+!tools/.ci/resources/daemons

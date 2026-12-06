@@ -1,25 +1,29 @@
 package link
 
 import (
-	"context"
 	"fmt"
+	"runtime"
+
 	"github.com/c-robinson/iplib/v2"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
-	"go.etcd.io/etcd/client/v3"
 	"gonum.org/v1/gonum/graph/simple"
-	"runtime"
+
+	"zhanghefan123/security_topology/api/etcd_api"
 	"zhanghefan123/security_topology/api/linux_tc_api"
 	"zhanghefan123/security_topology/configs"
 	"zhanghefan123/security_topology/modules/entities/abstract_entities/intf"
 	"zhanghefan123/security_topology/modules/entities/abstract_entities/node"
 	"zhanghefan123/security_topology/modules/entities/real_entities/normal_node"
 	"zhanghefan123/security_topology/modules/entities/types"
+	"zhanghefan123/security_topology/modules/logger"
 	"zhanghefan123/security_topology/services/update/protobuf/link"
 	"zhanghefan123/security_topology/utils/protobuf"
 )
 
 type AbstractLink struct {
+	ForwardLossPPM           int                    `json:"forward_loss_ppm"` // 启动时应用的通用丢包率；运行值从 netem 回读
+	ReverseLossPPM           int                    `json:"reverse_loss_ppm"`
 	Type                     types.NetworkLinkType  `json:"-"`                    // 链路的类型
 	Id                       int                    `json:"id"`                   // 链路 id
 	SourceNodeType           types.NetworkNodeType  `json:"-"`                    // 源节点类型
@@ -100,12 +104,15 @@ func (absLink *AbstractLink) GenerateVethPair() error {
 }
 
 // RemoveVethPair 进行 veth pair 的删除
-func (absLink *AbstractLink) RemoveVethPair() error {
+func (absLink *AbstractLink) RemoveVethPair() (err error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	// 1. 获取环境的 namespace, 最终需要回到原始的环境
 	hostNetNs, err := netns.Get()
 	if err != nil {
 		return fmt.Errorf("netns.Get() failed: %w", err)
 	}
+	defer hostNetNs.Close()
 	defer func(ns netns.NsHandle) {
 		nsSetErr := netns.Set(ns)
 		if err == nil {
@@ -133,26 +140,31 @@ func (absLink *AbstractLink) RemoveVethPair() error {
 	}
 
 	// 6. 切换到源命名空间进行 veth 的删除 -> 其实相当于删除了对侧的veth
-	runtime.LockOSThread()
 	if err = netns.Set(sourceNetNs); err != nil {
 		return fmt.Errorf("netns.Set(sourceNetNs) failed: %v", err)
 	}
-	err = netlink.LinkDel(*absLink.SourceInterface.Veth)
+	veth, err := netlink.LinkByName(absLink.SourceInterface.IfName)
+	if err != nil {
+		return fmt.Errorf("find veth to delete: %w", err)
+	}
+	err = netlink.LinkDel(veth)
 	if err != nil {
 		return fmt.Errorf("failed to delete veth pair: %w", err)
 	}
-	runtime.UnlockOSThread()
 
 	return nil
 }
 
 // SetVethNamespaceAndAddr 进行 veth 命名空间以及地址的设置
-func (absLink *AbstractLink) SetVethNamespaceAndAddr() error {
+func (absLink *AbstractLink) SetVethNamespaceAndAddr() (err error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	// 1. 获取环境的 namespace, 最终需要回到原始的环境
 	hostNetNs, err := netns.Get()
 	if err != nil {
 		return fmt.Errorf("netns.Get() failed: %w", err)
 	}
+	defer hostNetNs.Close()
 	defer func(ns netns.NsHandle) {
 		nsSetErr := netns.Set(ns)
 		if err == nil {
@@ -229,8 +241,6 @@ func (absLink *AbstractLink) SetVethNamespaceAndAddr() error {
 	absLink.TargetInterface.Veth = &targetVeth
 	// ---------------------------------------------------------------------
 
-	runtime.LockOSThread()
-
 	// 7. 切换到源节点的网络命名空间 (启动接口, 设置 ipv4 地址, 设置 ipv6 地址)
 	// ---------------------------------------------------------------------
 	if err = netns.Set(sourceNetNs); err != nil {
@@ -244,23 +254,25 @@ func (absLink *AbstractLink) SetVethNamespaceAndAddr() error {
 
 	// 8. 设置 ipv4 地址
 	ipv4Addr := sourceNormalNode.IfNameToInterfaceMap[ifName].SourceIpv4Addr
-	ipv4, _ := netlink.ParseAddr(ipv4Addr)
+	ipv4, parseErr := netlink.ParseAddr(ipv4Addr)
+	if parseErr != nil {
+		return fmt.Errorf("netlink.ParseAddr(%s) failed: %w", ipv4Addr, parseErr)
+	}
 	if err = netlink.AddrAdd(sourceVeth, ipv4); err != nil {
 		return fmt.Errorf("netlink.AddrAdd(ipv4) failed: %v", err)
 	}
 
 	// 9. 设置 ipv6 地址
 	ipv6Addr := sourceNormalNode.IfNameToInterfaceMap[ifName].SourceIpv6Addr
-	ipv6, _ := netlink.ParseAddr(ipv6Addr)
+	ipv6, parseErr := netlink.ParseAddr(ipv6Addr)
+	if parseErr != nil {
+		return fmt.Errorf("netlink.ParseAddr(%s) failed: %w", ipv6Addr, parseErr)
+	}
 	if err = netlink.AddrAdd(sourceVeth, ipv6); err != nil {
-		fmt.Printf("netlink.AddrAdd(%s) failed: %v", ipv6, err)
+		logger.GetLogger("LINK").Errorf("netlink.AddrAdd(%s) failed: %v", ipv6, err)
 		return fmt.Errorf("netlink.AddrAdd(%s) failed: %w", ipv6, err)
 	}
 	// ---------------------------------------------------------------------
-
-	runtime.UnlockOSThread()
-
-	runtime.LockOSThread()
 
 	// 10. 切换到目的节点的网络命名空间 (启动接口, 设置 ipv4 地址, 设置 ipv6 地址)
 	// ---------------------------------------------------------------------
@@ -274,26 +286,30 @@ func (absLink *AbstractLink) SetVethNamespaceAndAddr() error {
 	ifName = targetVeth.Attrs().Name
 
 	ipv4Addr = targetNormalNode.IfNameToInterfaceMap[ifName].SourceIpv4Addr
-	ipv4, _ = netlink.ParseAddr(ipv4Addr)
+	ipv4, parseErr = netlink.ParseAddr(ipv4Addr)
+	if parseErr != nil {
+		return fmt.Errorf("netlink.ParseAddr(%s) failed: %w", ipv4Addr, parseErr)
+	}
 	if err = netlink.AddrAdd(targetVeth, ipv4); err != nil {
 		return fmt.Errorf("netlink.AddrAdd(ipv4) failed: %v", err)
 	}
 
 	ipv6Addr = targetNormalNode.IfNameToInterfaceMap[ifName].SourceIpv6Addr
-	ipv6, _ = netlink.ParseAddr(ipv6Addr)
+	ipv6, parseErr = netlink.ParseAddr(ipv6Addr)
+	if parseErr != nil {
+		return fmt.Errorf("netlink.ParseAddr(%s) failed: %w", ipv6Addr, parseErr)
+	}
 	if err = netlink.AddrAdd(targetVeth, ipv6); err != nil {
-		fmt.Printf("netlink.AddrAdd(%s) failed: %v", ipv6, err)
+		logger.GetLogger("LINK").Errorf("netlink.AddrAdd(%s) failed: %v", ipv6, err)
 		return fmt.Errorf("netlink.AddrAdd(%s) failed: %w", ipv6, err)
 	}
 	// ---------------------------------------------------------------------
 
-	runtime.UnlockOSThread()
-
 	return nil
 }
 
-// StoreToEtcd 将链路信息存储到 Etcd 之中
-func (absLink *AbstractLink) StoreToEtcd(etcdClient *clientv3.Client) error {
+// EtcdEntry 编码星间链路初始信息，由调用方统一批量提交。
+func (absLink *AbstractLink) EtcdEntry() etcd_api.Entry {
 	linkPb := &link.Link{
 		Type:            link.LinkType_LINK_TYPE_INTER_SATELLITE_LINK,
 		Id:              int32(absLink.Id),
@@ -307,11 +323,7 @@ func (absLink *AbstractLink) StoreToEtcd(etcdClient *clientv3.Client) error {
 	linkInBytes := protobuf.MustMarshal(linkPb)
 	linkPrefix := configs.TopConfiguration.StartTopologyParams.ServicesConfig.EtcdConfig.EtcdPrefix.ISLsPrefix
 	linkKey := fmt.Sprintf("%s/%d", linkPrefix, absLink.Id)
-	_, err := etcdClient.Put(context.Background(), linkKey, string(linkInBytes))
-	if err != nil {
-		return fmt.Errorf("failed to store link into etcd: %w", err)
-	}
-	return nil
+	return etcd_api.Entry{Key: linkKey, Value: string(linkInBytes)}
 }
 
 // SetLinkParams 设置链路属性
@@ -337,7 +349,7 @@ func (absLink *AbstractLink) SetLinkParams() error {
 				return fmt.Errorf("failed to set link params: %w", err)
 			}
 		}
-		fmt.Println("set link params")
+		logger.GetLogger("LINK").Debug("set link params")
 	} else {
 		delayInMs := configs.TopConfiguration.StartTopologyParams.TopologyParams.PerLinkDelay
 		if delayInMs != 0.0 {
@@ -350,7 +362,19 @@ func (absLink *AbstractLink) SetLinkParams() error {
 				return fmt.Errorf("failed to set backbone link params: %v", err)
 			}
 		} else {
-			fmt.Printf("not set delay since delay equals zero\n")
+			logger.GetLogger("LINK").Debugf("not set delay since delay equals zero\n")
+		}
+	}
+
+	// 时延和带宽完成后再应用丢包率，避免初始化根队列覆盖丢包配置。
+	if absLink.ForwardLossPPM != 0 {
+		if _, err := linux_tc_api.InterfaceLoss(sourceNode.Pid, absLink.SourceInterface.IfName, &absLink.ForwardLossPPM); err != nil {
+			return fmt.Errorf("set forward link loss: %w", err)
+		}
+	}
+	if absLink.ReverseLossPPM != 0 {
+		if _, err := linux_tc_api.InterfaceLoss(targetNode.Pid, absLink.TargetInterface.IfName, &absLink.ReverseLossPPM); err != nil {
+			return fmt.Errorf("set reverse link loss: %w", err)
 		}
 	}
 

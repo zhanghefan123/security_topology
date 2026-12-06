@@ -7,10 +7,12 @@ import (
 	"runtime"
 	"zhanghefan123/security_topology/modules/entities/abstract_entities/intf"
 	"zhanghefan123/security_topology/modules/entities/types"
+	"zhanghefan123/security_topology/modules/nodeconfig"
 )
 
 // NormalNode 基础的网络节点
 type NormalNode struct {
+	Config                   *nodeconfig.Config      `json:"-"`
 	Type                     types.NetworkNodeType   // 节点的类型
 	Status                   types.NetworkNodeStatus // 节点状态
 	Id                       int                     // 节点编号
@@ -30,6 +32,7 @@ type NormalNode struct {
 // NewNormalNode 创建普通系欸但
 func NewNormalNode(typ types.NetworkNodeType, id int, containerName string) *NormalNode {
 	return &NormalNode{
+		Config:                  nodeconfig.New(),
 		Type:                    typ,
 		Status:                  types.NetworkNodeStatus_Logic,
 		Id:                      id,
@@ -43,11 +46,14 @@ func NewNormalNode(typ types.NetworkNodeType, id int, containerName string) *Nor
 
 // SetVethNamespace 设置 veth 命名空间
 func (normalNode *NormalNode) SetVethNamespace() (err error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	// 1. 获取环境的 namespace
 	hostNetNs, err := netns.Get()
 	if err != nil {
 		return fmt.Errorf("netns.Get() failed: %w", err)
 	}
+	defer hostNetNs.Close()
 	defer func(ns netns.NsHandle) {
 		nsSetErr := netns.Set(ns)
 		if err == nil {
@@ -75,7 +81,7 @@ func (normalNode *NormalNode) SetVethNamespace() (err error) {
 	var veth netlink.Link
 	for _, networkInterface := range normalNode.IfNameToInterfaceMap {
 		// find veth by name
-		veth, err = netlink.LinkByName(networkInterface.IfName)
+		veth, err := netlink.LinkByName(networkInterface.IfName)
 		if err != nil {
 			return fmt.Errorf("netlink.LinkByName(%s) failed: %w", networkInterface.IfName, err)
 		}
@@ -90,9 +96,6 @@ func (normalNode *NormalNode) SetVethNamespace() (err error) {
 	}
 
 	// 2. 进入容器命名空间启动 veth 设置 addr
-
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 
 	// 切换到容器的网络命名空间
 	if err = netns.Set(netNs); err != nil {

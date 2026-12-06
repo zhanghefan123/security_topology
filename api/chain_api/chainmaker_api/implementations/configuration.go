@@ -1,7 +1,9 @@
 package implementations
 
 import (
+	"fmt"
 	"path/filepath"
+	"strings"
 	"zhanghefan123/security_topology/configs"
 )
 
@@ -29,10 +31,19 @@ type ClientConfiguration struct {
 	SyncResult          bool
 }
 
-func NewClientConfiguration(contractName string) *ClientConfiguration {
-	sdkConfigFilePath := filepath.Join(configs.TopConfiguration.PathConfig.ResourcesPath, "client_config/sdk_config.yml")
+func NewClientConfiguration(contractName string) (*ClientConfiguration, error) {
+	run := configs.TopConfiguration.StartTopologyParams.ChainMakerRuntime
+	if err := run.RequireReady(); err != nil {
+		return nil, err
+	}
+	keys, certs := make([]string, 0, run.NodeCount), make([]string, 0, run.NodeCount)
+	for id := 1; id <= run.NodeCount; id++ {
+		admin := filepath.Join(run.CryptoDir(), fmt.Sprintf("wx-org%d.chainmaker.org", id), "user", "admin1")
+		keys = append(keys, filepath.Join(admin, "admin1.sign.key"))
+		certs = append(certs, filepath.Join(admin, "admin1.sign.crt"))
+	}
 	return &ClientConfiguration{
-		SdkConfigPath:       sdkConfigFilePath,
+		SdkConfigPath:       run.SDKConfig(),
 		RuntimeType:         "WASMER",
 		ContractName:        contractName,
 		Version:             "1.0",
@@ -43,13 +54,13 @@ func NewClientConfiguration(contractName string) *ClientConfiguration {
 		UserTlsKeyFilePath:  "",
 		UserSignCrtFilePath: "",
 		UserSignKeyFilePath: "",
-		AdminKeyFilePaths:   "./testdata/crypto-config/wx-org1.chainmaker.org/user/admin1/admin1.sign.key,./testdata/crypto-config/wx-org2.chainmaker.org/user/admin1/admin1.sign.key,./testdata/crypto-config/wx-org3.chainmaker.org/user/admin1/admin1.sign.key",
-		AdminCertFilePaths:  "./testdata/crypto-config/wx-org1.chainmaker.org/user/admin1/admin1.sign.crt,./testdata/crypto-config/wx-org2.chainmaker.org/user/admin1/admin1.sign.crt,./testdata/crypto-config/wx-org3.chainmaker.org/user/admin1/admin1.sign.crt",
+		AdminKeyFilePaths:   strings.Join(keys, ","),
+		AdminCertFilePaths:  strings.Join(certs, ","),
 		PayerKeyFilePath:    "",
 		AdminOrgIds:         "",
 		Params:              "{}",
 		GasLimit:            0,
 		Timeout:             10,
 		SyncResult:          true,
-	}
+	}, nil
 }

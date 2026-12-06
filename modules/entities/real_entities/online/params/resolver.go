@@ -7,12 +7,13 @@ import (
 
 // ResolveSimNodeType 进行节点类型的解析
 func ResolveSimNodeType(typeString string) (types.SimNetworkNodeType, error) {
-	var result types.SimNetworkNodeType
-	if value, ok := types.SimNetworkNodeType_value[typeString]; ok {
-		result = types.SimNetworkNodeType(value)
-		return result, nil
+	switch typeString {
+	case "EndHost":
+		return types.SimNetworkNodeType_EndHost, nil
+	case "PathValidationRouter":
+		return types.SimNetworkNodeType_PathValidationRouter, nil
 	}
-	return types.SimNetworkNodeType_NormalRouter, fmt.Errorf("cannot resolve node type %s\n", typeString)
+	return types.SimNetworkNodeType(0), fmt.Errorf("cannot resolve node type %s\n", typeString)
 }
 
 // ResolveSimNodeName 进行节点类型的解析

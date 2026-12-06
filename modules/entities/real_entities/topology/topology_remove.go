@@ -2,43 +2,45 @@ package topology
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
 	dockerTypes "github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/volume"
-	"github.com/vishvananda/netlink"
-	"os"
-	"os/exec"
-	"path"
-	"path/filepath"
-	"strings"
+
 	"zhanghefan123/security_topology/api/container_api"
+	"zhanghefan123/security_topology/api/link_api"
 	"zhanghefan123/security_topology/api/multithread"
 	"zhanghefan123/security_topology/configs"
-	"zhanghefan123/security_topology/modules/entities/abstract_entities/link"
 	"zhanghefan123/security_topology/modules/entities/abstract_entities/node"
 	"zhanghefan123/security_topology/modules/webshell"
-	"zhanghefan123/security_topology/utils/dir"
-	"zhanghefan123/security_topology/utils/execute"
+	fsutil "zhanghefan123/security_topology/utils/fs"
+	"zhanghefan123/security_topology/utils/process"
 )
 
 const (
 	//RemoveUring               = "RemoveUring"
-	DeleteWebShells           = "DeleteWebShells"
-	StopNodeContainers        = "StopNodeContainers"
-	RemoveNodeContainers      = "RemoveNodeContainers"
-	RemoveLinks               = "RemoveLinks"
-	RemoveChainCodeContainers = "RemoveChainCodeContainers"
-	RemoveEtcdService         = "RemoveEtcdService"
-	RemoveChainMakerFiles     = "RemoveChainMakerFiles"
-	RemoveFabricFiles         = "RemoveFabricFiles"
-	RemoveVolumes             = "RemoveVolumes"
-	RemoveDefaultRoutes       = "RemoveDefaultRoutes"
-	RemoveAllChainCodeImages  = "RemoveAllChainCodeImages"
-	RemoveAllFiscoBcosFiles   = "RemoveAllFiscoBcosFiles"
-	RemoveAllSimulationDirs   = "RemoveAllSimulationDirs"
-	StopLocalServices         = "StopLocalServices"
+	DeleteWebShells              = "DeleteWebShells"
+	StopNodeContainers           = "StopNodeContainers"
+	RemoveNodeContainers         = "RemoveNodeContainers"
+	RemoveLinks                  = "RemoveLinks"
+	RemoveChainCodeContainers    = "RemoveChainCodeContainers"
+	RemoveEtcdService            = "RemoveEtcdService"
+	PreserveChainMakerRun        = "PreserveChainMakerRun"
+	RemoveFabricFiles            = "RemoveFabricFiles"
+	RemoveVolumes                = "RemoveVolumes"
+	RemoveDefaultRoutes          = "RemoveDefaultRoutes"
+	RemoveAllChainCodeImages     = "RemoveAllChainCodeImages"
+	RemoveAllFiscoBcosFiles      = "RemoveAllFiscoBcosFiles"
+	RemoveTopologySimulationDirs = "RemoveTopologySimulationDirs"
+	StopLocalServices            = "StopLocalServices"
 )
 
 // RemoveFunction 删除函数
@@ -51,7 +53,14 @@ type RemoveModule struct {
 }
 
 // Remove 删除整个拓扑
-func (t *Topology) Remove() error {
+func (t *Topology) Remove() (err error) {
+	// 销毁过程中任何 panic 都不能让上层崩溃，转为错误返回
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("topology remove panicked: %v", recovered)
+		}
+	}()
+	t.CloseTraffic()
 
 	removeSteps := []map[string]RemoveModule{
 		//{RemoveUring: RemoveModule{true, t.RemoveUring}},
@@ -61,17 +70,17 @@ func (t *Topology) Remove() error {
 		{RemoveNodeContainers: RemoveModule{true, t.RemoveNodeContainers}},
 		{RemoveLinks: RemoveModule{true, t.RemoveLinks}},
 		{RemoveEtcdService: RemoveModule{true, t.RemoveEtcdService}},
-		{RemoveChainMakerFiles: RemoveModule{t.ChainMakerEnabled, t.RemoveChainMakerFiles}},
+		{PreserveChainMakerRun: RemoveModule{t.ChainMakerEnabled, t.PreserveChainMakerRun}},
 		{RemoveFabricFiles: RemoveModule{t.FabricEnabled, t.RemoveFabricFiles}},
 		{RemoveVolumes: RemoveModule{true, t.RemoveVolumes}},
 		{RemoveDefaultRoutes: RemoveModule{t.FabricEnabled, t.RemoveDefaultRoutes}},
 		{RemoveAllChainCodeImages: RemoveModule{t.FabricEnabled, t.RemoveAllChainCodeImages}},
 		{RemoveAllFiscoBcosFiles: RemoveModule{t.FiscoBcosEnabled, t.RemoveAllFiscoBcosFiles}},
-		{RemoveAllSimulationDirs: RemoveModule{true, t.RemoveAllSimulationDirs}},
+		{RemoveTopologySimulationDirs: RemoveModule{true, t.RemoveTopologySimulationDirs}},
 	}
-	err := t.removeSteps(removeSteps)
+	err = t.removeSteps(removeSteps)
 	if err != nil {
-		return fmt.Errorf("stop topology error: %w", err)
+		return fmt.Errorf("remove topology error: %w", err)
 	}
 	return nil
 }
@@ -89,27 +98,35 @@ func (t *Topology) removeStepsNum(removeSteps []map[string]RemoveModule) int {
 	return result
 }
 
-// startSteps 调用所有的启动方法
-func (t *Topology) removeSteps(removeSteps []map[string]RemoveModule) (err error) {
+// removeSteps 按步骤执行所有删除操作
+func (t *Topology) removeSteps(removeSteps []map[string]RemoveModule) error {
 	moduleNum := t.removeStepsNum(removeSteps)
 	count := 0
+	var stepErrs []error
 	for _, removeStep := range removeSteps {
 		for name, removeModule := range removeStep {
 			if removeModule.remove {
-				if err = removeModule.removeFunction(); err != nil {
-					return fmt.Errorf("remove step [%s] failed, %s", name, err)
-				}
-				topologyLogger.Infof("BASE REMOVE STEP (%d/%d) => remove step [%s] success)", count+1, moduleNum, name)
 				count += 1
+				if t.Progress != nil {
+					t.Progress(name, count, moduleNum)
+				}
+				stepStarted := time.Now()
+				if stepErr := removeModule.removeFunction(); stepErr != nil {
+					// 清理阶段某一步失败不应中断后续步骤，尽量清理干净后统一返回
+					topologyLogger.Errorf("remove step [%s] failed, %s", name, stepErr)
+					stepErrs = append(stepErrs, fmt.Errorf("remove step [%s] failed: %w", name, stepErr))
+				} else {
+					topologyLogger.Infof("BASE REMOVE STEP (%d/%d) => remove step [%s] success) elapsed=%s", count, moduleNum, name, time.Since(stepStarted).Round(time.Millisecond))
+				}
 			}
 		}
 	}
-	return
+	return errors.Join(stepErrs...)
 }
 
 //func (t *Topology) RemoveUring() error {
 //	if _, ok := t.topologyStopSteps[RemoveUring]; ok {
-//		topologyLogger.Infof("already remove uring")
+//		topologyLogger.Debugf("already remove uring")
 //		return nil
 //	}
 //
@@ -127,92 +144,105 @@ func (t *Topology) removeSteps(removeSteps []map[string]RemoveModule) (err error
 //	}
 //
 //	t.topologyStopSteps[RemoveUring] = struct{}{}
-//	topologyLogger.Infof("remove uring")
+//	topologyLogger.Debugf("remove uring")
 //	return nil
 //}
 
 // DeleteWebShells 进行所有的 web shell 的删除
 func (t *Topology) DeleteWebShells() error {
 	if _, ok := t.topologyStopSteps[DeleteWebShells]; ok {
-		topologyLogger.Infof("already delete web shells")
+		topologyLogger.Debugf("already delete web shells")
 		return nil
 	}
 
-	for pid, _ := range webshell.WebShellPids {
-		killCmd := exec.Command("kill", "-9", fmt.Sprintf("%d", pid))
-		err := killCmd.Start()
-		if err != nil {
-			return fmt.Errorf("webshell kill failed: %w", err)
-		}
+	if err := webshell.StopAllWebShells(); err != nil {
+		return err
 	}
 
 	t.topologyStopSteps[DeleteWebShells] = struct{}{}
-	topologyLogger.Infof("delete web shells")
+	topologyLogger.Debugf("delete web shells")
 	return nil
 }
 
 // StopNodeContainers 进行容器的停止
 func (t *Topology) StopNodeContainers() error {
 	if _, ok := t.topologyStopSteps[StopNodeContainers]; ok {
-		topologyLogger.Infof("already execute stop node containers")
 		return nil
 	}
-
-	description := fmt.Sprintf("%20s", "stop nodes")
-	var taskFunc multithread.TaskFunc[*node.AbstractNode] = func(node *node.AbstractNode) error {
-		err := container_api.StopContainer(t.client, node)
-		if err != nil {
-			return err
-		}
-		return nil
+	settings, err := configs.TopConfiguration.StartTopologyParams.ServicesConfig.Cleanup.Normalized()
+	if err != nil {
+		return err
 	}
-
+	ctx, cancel, err := settings.NewContext()
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	options := multithread.Options{Concurrency: settings.ContainerConcurrency, FailurePolicy: multithread.ContinueOnError}
+	err = multithread.RunBounded(ctx, "stop nodes", func(ctx context.Context, abstract *node.AbstractNode) error {
+		return container_api.StopContainer(ctx, t.client, abstract)
+	}, t.AllAbstractNodes, options, topologyLogger)
+	if err != nil {
+		return err
+	}
 	t.topologyStopSteps[StopNodeContainers] = struct{}{}
-	topologyLogger.Infof("execute stop node containers")
-
-	return multithread.RunInMultiThread(description, taskFunc, t.AllAbstractNodes)
+	return nil
 }
 
 // RemoveNodeContainers 进行容器的删除
 func (t *Topology) RemoveNodeContainers() error {
 	if _, ok := t.topologyStopSteps[RemoveNodeContainers]; ok {
-		topologyLogger.Infof("already execute remove node containers")
 		return nil
 	}
-
-	description := fmt.Sprintf("%20s", "remove nodes")
-	var taskFunc multithread.TaskFunc[*node.AbstractNode] = func(node *node.AbstractNode) error {
-		err := container_api.RemoveContainer(t.client, node)
-		if err != nil {
-			return err
-		}
-		return nil
+	settings, err := configs.TopConfiguration.StartTopologyParams.ServicesConfig.Cleanup.Normalized()
+	if err != nil {
+		return err
 	}
-
+	ctx, cancel, err := settings.NewContext()
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	options := multithread.Options{Concurrency: settings.ContainerConcurrency, FailurePolicy: multithread.ContinueOnError}
+	err = multithread.RunBounded(ctx, "remove nodes", func(ctx context.Context, abstract *node.AbstractNode) error {
+		return container_api.RemoveContainer(ctx, t.client, abstract)
+	}, t.AllAbstractNodes, options, topologyLogger)
+	if err != nil {
+		return err
+	}
 	t.topologyStopSteps[RemoveNodeContainers] = struct{}{}
-	topologyLogger.Infof("execute remove node containers")
-
-	return multithread.RunInMultiThread(description, taskFunc, t.AllAbstractNodes)
+	return nil
 }
 
 // RemoveEtcdService 进行 etcd 服务的关闭
 func (t *Topology) RemoveEtcdService() error {
 	if _, ok := t.topologyStopSteps[RemoveEtcdService]; ok {
-		topologyLogger.Infof("already execute remove etcd service")
+		topologyLogger.Debugf("already execute remove etcd service")
 		return nil
 	}
 
-	err := container_api.StopContainer(t.client, t.abstractEtcdService)
-	if err != nil {
-		return fmt.Errorf("stop etcd service failed, %s", err)
+	// 创建过程中途失败时 etcd 服务可能尚未创建，直接跳过
+	if t.abstractEtcdService == nil {
+		topologyLogger.Debugf("etcd service was not created, skip remove etcd service")
+		return nil
 	}
-	err = container_api.RemoveContainer(t.client, t.abstractEtcdService)
+
+	ctx, cancel, err := configs.TopConfiguration.StartTopologyParams.ServicesConfig.Cleanup.NewContext()
 	if err != nil {
-		return fmt.Errorf("remove etcd service failed, %s", err)
+		return err
+	}
+	defer cancel()
+	err = container_api.StopContainer(ctx, t.client, t.abstractEtcdService)
+	if err != nil {
+		return fmt.Errorf("stop etcd service failed: %w", err)
+	}
+	err = container_api.RemoveContainer(ctx, t.client, t.abstractEtcdService)
+	if err != nil {
+		return fmt.Errorf("remove etcd service failed: %w", err)
 	}
 
 	t.topologyStopSteps[RemoveEtcdService] = struct{}{}
-	topologyLogger.Infof("execute remove etcd service")
+	topologyLogger.Debugf("execute remove etcd service")
 
 	return nil
 }
@@ -220,34 +250,28 @@ func (t *Topology) RemoveEtcdService() error {
 // RemoveLinks 进行链路的删除
 func (t *Topology) RemoveLinks() error {
 	if _, ok := t.topologyStopSteps[RemoveLinks]; ok {
-		topologyLogger.Infof("already execute remove links")
 		return nil
 	}
-
-	description := fmt.Sprintf("%20s", "remove links")
-	var taskFunc multithread.TaskFunc[*link.AbstractLink] = func(link *link.AbstractLink) error {
-		sourceIfName := link.SourceInterface.IfName
-		veth, err := netlink.LinkByName(sourceIfName)
-		if err != nil {
-			return nil // 查找不到可能是已经删掉了
-		}
-		err = netlink.LinkDel(veth)
-		if err != nil {
-			return err // 删不了是真正的错误，要返回
-		}
-		return nil
+	settings, err := configs.TopConfiguration.StartTopologyParams.ServicesConfig.Cleanup.Normalized()
+	if err != nil {
+		return err
 	}
-
+	ctx, cancel, err := settings.NewContext()
+	if err != nil {
+		return err
+	}
+	defer cancel()
+	if err := link_api.RemoveVethPairs(ctx, t.Links, settings.LinkConcurrency); err != nil {
+		return err
+	}
 	t.topologyStopSteps[RemoveLinks] = struct{}{}
-	topologyLogger.Infof("execute remove links %s", description)
-
-	return multithread.RunInMultiThread(description, taskFunc, t.Links)
+	return nil
 }
 
 // RemoveChaincodeContainers 删除 fabric 链码对应的容器
 func (t *Topology) RemoveChaincodeContainers() error {
 	if _, ok := t.topologyStopSteps[RemoveChainCodeContainers]; ok {
-		topologyLogger.Infof("already execute remove chaincode containers")
+		topologyLogger.Debugf("already execute remove chaincode containers")
 		return nil
 	}
 
@@ -282,44 +306,24 @@ func (t *Topology) RemoveChaincodeContainers() error {
 	}
 
 	t.topologyStopSteps[RemoveChainCodeContainers] = struct{}{}
-	topologyLogger.Infof("execute remove chaincode containers")
+	topologyLogger.Debugf("execute remove chaincode containers")
 
 	return nil
 }
 
-// RemoveChainMakerFiles 进行长安链相关文件的删除
-func (t *Topology) RemoveChainMakerFiles() error {
-	if _, ok := t.topologyStopSteps[RemoveChainMakerFiles]; ok {
-		topologyLogger.Infof("already execute remove chainmaker files")
-		return nil
+// PreserveChainMakerRun keeps identities, databases and logs together for inspection.
+func (t *Topology) PreserveChainMakerRun() error {
+	if run := t.TopologyStartParams.ChainMakerRuntime; run != nil {
+		topologyLogger.Debugf("retained ChainMaker run %s at %s", run.ID, run.Root)
 	}
-
-	chainMakerGoProjectPath := configs.TopConfiguration.PathConfig.ChainmakerGoProjectPath
-	multiNodePath := path.Join(chainMakerGoProjectPath, "scripts/docker/multi_node")
-	testDataPath := path.Join(chainMakerGoProjectPath, "tools/cmc/testdata")
-	configPath := path.Join(multiNodePath, "config")
-	dataPath := path.Join(multiNodePath, "data")
-	logPath := path.Join(multiNodePath, "log")
-	cmdTestCryptoConfigData := path.Join("../cmd", "testdata/crypto-config")
-
-	deleteDirs := []string{"./build/", "./crypto-config/", testDataPath, configPath, dataPath, logPath, cmdTestCryptoConfigData}
-
-	for _, deleteDir := range deleteDirs {
-		err := os.RemoveAll(deleteDir)
-		if err != nil {
-			return fmt.Errorf("execute remove chainmaker files failed")
-		}
-	}
-
-	t.topologyStopSteps[RemoveChainMakerFiles] = struct{}{}
-	topologyLogger.Infof("execute remove chainmaker files")
+	t.topologyStopSteps[PreserveChainMakerRun] = struct{}{}
 	return nil
 }
 
 // RemoveFabricFiles 进行 Fabric 所生成的配置文件的删除
 func (t *Topology) RemoveFabricFiles() error {
 	if _, ok := t.topologyStopSteps[RemoveFabricFiles]; ok {
-		topologyLogger.Infof("already execute remove fabric files")
+		topologyLogger.Debugf("already execute remove fabric files")
 		return nil
 	}
 
@@ -329,28 +333,29 @@ func (t *Topology) RemoveFabricFiles() error {
 	peerOrganizationsPath := path.Join(organizationsPath, "peerOrganizations")
 	cryptogenFiles := path.Join(organizationsPath, "cryptogen/")
 
-	commandStr := fmt.Sprintf("-rf %s %s", ordererOrganizationsPath, peerOrganizationsPath)
-
-	err := execute.Command("rm", strings.Split(commandStr, " "))
-	if err != nil {
-		return fmt.Errorf("remove fabric files failed: %w", err)
+	// 使用 os.RemoveAll 删除目录，避免依赖 Linux 专有的 rm 命令且更安全
+	var err error
+	for _, dirToRemove := range []string{ordererOrganizationsPath, peerOrganizationsPath} {
+		if err = os.RemoveAll(dirToRemove); err != nil {
+			return fmt.Errorf("remove fabric files failed: %w", err)
+		}
 	}
 
 	// 不能使用 rm -rf * go 无法识别
-	err = dir.ClearDir(cryptogenFiles)
+	err = fsutil.ClearDir(cryptogenFiles)
 	if err != nil {
 		return fmt.Errorf("remove fabric files failed: %w", err)
 	}
 
 	t.topologyStopSteps[RemoveFabricFiles] = struct{}{}
-	topologyLogger.Infof("execute remove fabric files")
+	topologyLogger.Debugf("execute remove fabric files")
 	return nil
 }
 
 // RemoveVolumes 删除所有的容器卷映射
 func (t *Topology) RemoveVolumes() error {
 	if _, ok := t.topologyStopSteps[RemoveVolumes]; ok {
-		topologyLogger.Infof("already execute remove volumes")
+		topologyLogger.Debugf("already execute remove volumes")
 		return nil
 	}
 
@@ -366,14 +371,14 @@ func (t *Topology) RemoveVolumes() error {
 	}
 
 	t.topologyStopSteps[RemoveVolumes] = struct{}{}
-	topologyLogger.Infof("execute remove volumes")
+	topologyLogger.Debugf("execute remove volumes")
 	return nil
 }
 
 // RemoveDefaultRoutes 删除 fabric 的默认路由
 func (t *Topology) RemoveDefaultRoutes() error {
 	if _, ok := t.topologyStopSteps[RemoveDefaultRoutes]; ok {
-		topologyLogger.Infof("already execute remove default routes")
+		topologyLogger.Debugf("already execute remove default routes")
 		return nil
 	}
 
@@ -385,23 +390,23 @@ func (t *Topology) RemoveDefaultRoutes() error {
 			return err
 		}
 		firstInterface := normalNode.Interfaces[0]
-		deleteRouteCommand := fmt.Sprintf("del -host %s gw %s", firstInterface.SourceIpv4Addr[:len(firstInterface.SourceIpv4Addr)-3], normalNode.DockerZeroNetworkAddress)
-		fmt.Println(deleteRouteCommand)
-		err = execute.Command("route", strings.Split(deleteRouteCommand, " "))
+		deleteRouteCommand := fmt.Sprintf("del -host %s gw %s", strings.SplitN(firstInterface.SourceIpv4Addr, "/", 2)[0], normalNode.DockerZeroNetworkAddress)
+		topologyLogger.Debug(deleteRouteCommand)
+		err = process.Command("route", strings.Split(deleteRouteCommand, " "))
 		if err != nil {
 			return fmt.Errorf("del default route failed: %w", err)
 		}
 	}
 
 	t.topologyStopSteps[RemoveDefaultRoutes] = struct{}{}
-	topologyLogger.Infof("execute remove default routes")
+	topologyLogger.Debugf("execute remove default routes")
 	return nil
 }
 
 // RemoveAllChainCodeImages 删除 chaincode 镜像
 func (t *Topology) RemoveAllChainCodeImages() error {
 	if _, ok := t.topologyStopSteps[RemoveAllChainCodeImages]; ok {
-		topologyLogger.Infof("already execute remove all chaincode images")
+		topologyLogger.Debugf("already execute remove all chaincode images")
 		return nil
 	}
 
@@ -420,20 +425,20 @@ func (t *Topology) RemoveAllChainCodeImages() error {
 				if err != nil {
 					return fmt.Errorf("remove chaincode image failed: %w", err)
 				}
-				fmt.Printf("remove chaincode image %s success\n", image.RepoTags[0])
+				topologyLogger.Debugf("remove chaincode image %s success\n", image.RepoTags[0])
 			}
 		}
 	}
 
 	t.topologyStopSteps[RemoveAllChainCodeImages] = struct{}{}
-	topologyLogger.Infof("execute remove all chaincode images")
+	topologyLogger.Debugf("execute remove all chaincode images")
 	return nil
 }
 
 // RemoveAllFiscoBcosFiles 删除 fisco bcos example 下的文件
 func (t *Topology) RemoveAllFiscoBcosFiles() error {
 	if _, ok := t.topologyStopSteps[RemoveAllFiscoBcosFiles]; ok {
-		topologyLogger.Infof("already remove all fisco bcos files")
+		topologyLogger.Debugf("already remove all fisco bcos files")
 		return nil
 	}
 
@@ -447,20 +452,94 @@ func (t *Topology) RemoveAllFiscoBcosFiles() error {
 	return nil
 }
 
-// RemoveAllSimulationDirs 删除所有的 simulations 文件夹下的内容
-func (t *Topology) RemoveAllSimulationDirs() error {
-	if _, ok := t.topologyStopSteps[RemoveAllSimulationDirs]; ok {
-		topologyLogger.Infof("remove all simulation dirs called")
+// RemoveTopologySimulationDirs only removes this topology's network configuration.
+// ChainMaker runs and directories belonging to other experiments are retained.
+func (t *Topology) RemoveTopologySimulationDirs() error {
+	if _, done := t.topologyStopSteps[RemoveTopologySimulationDirs]; done {
 		return nil
 	}
-
-	simulationDir := configs.TopConfiguration.PathConfig.ConfigGeneratePath
-
-	err := dir.ClearDir(simulationDir)
-	if err != nil {
-		return fmt.Errorf("clear dir failed due to: %v\n", err)
+	if _, removed := t.topologyStopSteps[RemoveNodeContainers]; !removed {
+		return fmt.Errorf("preserving simulation files because node removal has not completed")
 	}
-
-	t.topologyStopSteps[RemoveAllSimulationDirs] = struct{}{}
+	if t.abstractEtcdService != nil {
+		if _, removed := t.topologyStopSteps[RemoveEtcdService]; !removed {
+			return fmt.Errorf("preserving simulation files because etcd removal has not completed")
+		}
+	}
+	root := configs.TopConfiguration.PathConfig.ConfigGeneratePath
+	if root == "" {
+		return fmt.Errorf("empty simulation directory")
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if root == filepath.Dir(root) {
+		return fmt.Errorf("refusing to clean filesystem root")
+	}
+	// Even stopped containers hold mounts. Check all containers before deleting.
+	containers, err := t.client.ContainerList(context.Background(), dockerTypes.ContainerListOptions{All: true})
+	if err != nil {
+		return fmt.Errorf("check remaining container mounts: %w", err)
+	}
+	// Etcd does not own a generated node directory under ConfigGeneratePath.
+	// Its container is removed separately by RemoveEtcdService.
+	for _, abstract := range t.AllAbstractNodes {
+		normal, err := abstract.GetNormalNodeFromAbstractNode()
+		if err != nil {
+			return err
+		}
+		name := normal.ContainerName
+		if name == "" || name == "." || name == ".." || filepath.Base(name) != name || strings.ContainsAny(name, `/\`) || strings.EqualFold(name, "chainmaker") {
+			return fmt.Errorf("invalid generated directory name %q", name)
+		}
+		target := filepath.Join(root, name)
+		resolved, err := filepath.EvalSymlinks(target)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, resolved)
+		if err != nil || rel != name {
+			return fmt.Errorf("generated directory escapes its owned path: %s", target)
+		}
+		for _, c := range containers {
+			for _, mount := range c.Mounts {
+				if mount.Source == "" {
+					continue
+				}
+				source, err := filepath.EvalSymlinks(mount.Source)
+				if err != nil {
+					return fmt.Errorf("resolve container mount %s: %w", mount.Source, err)
+				}
+				if pathsOverlap(source, resolved) {
+					return fmt.Errorf("preserving %s: still mounted by container %s", target, c.ID)
+				}
+			}
+		}
+		if err := os.RemoveAll(target); err != nil {
+			return err
+		}
+	}
+	t.topologyStopSteps[RemoveTopologySimulationDirs] = struct{}{}
 	return nil
+}
+
+func pathsOverlap(first, second string) bool {
+	for _, pair := range [][2]string{{first, second}, {second, first}} {
+		rel, err := filepath.Rel(pair[0], pair[1])
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return true
+		}
+	}
+	return false
 }

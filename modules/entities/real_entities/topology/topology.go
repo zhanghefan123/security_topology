@@ -1,18 +1,21 @@
 package topology
 
 import (
+	"sync"
+
 	"github.com/c-robinson/iplib/v2"
 	docker "github.com/docker/docker/client"
 	"go.etcd.io/etcd/client/v3"
 	"gonum.org/v1/gonum/graph/simple"
+
 	"zhanghefan123/security_topology/modules/chain_prepares/chainmaker_prepare"
 	"zhanghefan123/security_topology/modules/entities/abstract_entities/link"
 	"zhanghefan123/security_topology/modules/entities/abstract_entities/node"
 	"zhanghefan123/security_topology/modules/entities/real_entities/nodes"
-	"zhanghefan123/security_topology/modules/entities/real_entities/normal_node"
 	"zhanghefan123/security_topology/modules/entities/real_entities/services/etcd"
 	"zhanghefan123/security_topology/modules/logger"
-	"zhanghefan123/security_topology/services/http_server/params"
+	"zhanghefan123/security_topology/modules/trafficviz"
+	"zhanghefan123/security_topology/services/http_server/params/startup"
 )
 
 var (
@@ -26,8 +29,13 @@ type Parameters struct {
 }
 
 type Topology struct {
+	mabSource, mabTarget string
+	edgeFaultMu          sync.Mutex
+	trafficMu            sync.Mutex
+	traffic              *trafficviz.Manager
+	trafficClosed        bool
 	// 用来启动这个拓扑的参数
-	TopologyStartParams *params.StartTopologyParams
+	TopologyStartParams *startup.StartTopologyParams
 
 	chainMakerPrepare *chainmaker_prepare.ChainMakerPrepare
 	client            *docker.Client
@@ -37,13 +45,9 @@ type Topology struct {
 	TopologyGraph     *simple.DirectedGraph
 
 	Routers            []*nodes.Router
-	NormalNodes        []*normal_node.NormalNode
-	ConsensusNodes     []*nodes.ConsensusNode
 	ChainmakerNodes    []*nodes.ChainmakerNode
 	MaliciousNodes     []*nodes.MaliciousNode
 	FiscoBcosNodes     []*nodes.FiscoBcosNode
-	LirNodes           []*nodes.LiRNode
-	Entrances          []*nodes.Entrance
 	FabricPeerNodes    []*nodes.FabricPeerNode
 	FabricOrdererNodes []*nodes.FabricOrderNode
 
@@ -51,13 +55,9 @@ type Topology struct {
 	abstractEtcdService *node.AbstractNode // 抽象 etcd 节点
 
 	RouterAbstractNodes      []*node.AbstractNode
-	NormalAbstractNodes      []*node.AbstractNode
-	ConsensusAbstractNodes   []*node.AbstractNode
 	ChainMakerAbstractNodes  []*node.AbstractNode
 	MaliciousAbstractNodes   []*node.AbstractNode
 	FiscoBcosAbstractNodes   []*node.AbstractNode
-	LirAbstractNodes         []*node.AbstractNode
-	EntranceAbstractNodes    []*node.AbstractNode
 	FabricPeerAbstractNodes  []*node.AbstractNode
 	FabricOrderAbstractNodes []*node.AbstractNode
 	AllChainAbstractNodes    []*node.AbstractNode
@@ -79,10 +79,13 @@ type Topology struct {
 	ChainMakerEnabled bool
 	FabricEnabled     bool
 	FiscoBcosEnabled  bool
+
+	// Progress 启动/销毁进度回调，由上层在调用 Init/Start/Remove 前注入。
+	Progress func(step string, index, total int)
 }
 
 // NewTopology 创建新的拓扑
-func NewTopology(client *docker.Client, etcdClient *clientv3.Client, params *params.StartTopologyParams) *Topology {
+func NewTopology(client *docker.Client, etcdClient *clientv3.Client, params *startup.StartTopologyParams) *Topology {
 	topology := &Topology{
 		client:              client,
 		EtcdClient:          etcdClient,
@@ -90,22 +93,14 @@ func NewTopology(client *docker.Client, etcdClient *clientv3.Client, params *par
 		TopologyGraph:       simple.NewDirectedGraph(),
 
 		Routers:         make([]*nodes.Router, 0),
-		NormalNodes:     make([]*normal_node.NormalNode, 0),
-		ConsensusNodes:  make([]*nodes.ConsensusNode, 0),
 		ChainmakerNodes: make([]*nodes.ChainmakerNode, 0),
 		MaliciousNodes:  make([]*nodes.MaliciousNode, 0),
 		FiscoBcosNodes:  make([]*nodes.FiscoBcosNode, 0),
-		LirNodes:        make([]*nodes.LiRNode, 0),
-		Entrances:       make([]*nodes.Entrance, 0),
 
 		RouterAbstractNodes:      make([]*node.AbstractNode, 0),
-		NormalAbstractNodes:      make([]*node.AbstractNode, 0),
-		ConsensusAbstractNodes:   make([]*node.AbstractNode, 0),
 		ChainMakerAbstractNodes:  make([]*node.AbstractNode, 0),
 		MaliciousAbstractNodes:   make([]*node.AbstractNode, 0),
 		FiscoBcosAbstractNodes:   make([]*node.AbstractNode, 0),
-		LirAbstractNodes:         make([]*node.AbstractNode, 0),
-		EntranceAbstractNodes:    make([]*node.AbstractNode, 0),
 		FabricPeerAbstractNodes:  make([]*node.AbstractNode, 0),
 		FabricOrderAbstractNodes: make([]*node.AbstractNode, 0),
 		AllChainAbstractNodes:    make([]*node.AbstractNode, 0),
@@ -127,6 +122,17 @@ func NewTopology(client *docker.Client, etcdClient *clientv3.Client, params *par
 		FabricEnabled:     false,
 		FiscoBcosEnabled:  false,
 	}
-	topologyLogger.Infof("create new images")
+	topologyLogger.Debugf("create new images")
 	return topology
+}
+
+// CloseClients 关闭底层 docker / etcd 客户端，避免连接泄漏
+func (t *Topology) CloseClients() {
+	t.CloseTraffic()
+	if t.EtcdClient != nil {
+		_ = t.EtcdClient.Close()
+	}
+	if t.client != nil {
+		_ = t.client.Close()
+	}
 }

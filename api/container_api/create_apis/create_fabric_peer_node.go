@@ -10,9 +10,10 @@ import (
 	"zhanghefan123/security_topology/configs"
 	"zhanghefan123/security_topology/modules/entities/real_entities/nodes"
 	"zhanghefan123/security_topology/modules/entities/types"
+	"zhanghefan123/security_topology/modules/logger"
 )
 
-func CreateFabricPeerNode(client *docker.Client, fabricPeerNode *nodes.FabricPeerNode, graphNodeId int) error {
+func CreateFabricPeerNode(ctx context.Context, client *docker.Client, fabricPeerNode *nodes.FabricPeerNode, graphNodeId int) error {
 	// 1. 检查状态
 	if fabricPeerNode.Status != types.NetworkNodeStatus_Logic {
 		return fmt.Errorf("fabric peer node not in logic status cannot create")
@@ -20,7 +21,7 @@ func CreateFabricPeerNode(client *docker.Client, fabricPeerNode *nodes.FabricPee
 
 	firstInterfaceName := fabricPeerNode.Interfaces[0].IfName
 	firstInterfaceAddress := fabricPeerNode.Interfaces[0].SourceIpv4Addr[:len(fabricPeerNode.Interfaces[0].SourceIpv4Addr)-3]
-	fmt.Printf("Node Name: %s Addr: %s \n", fabricPeerNode.ContainerName, firstInterfaceAddress)
+	logger.GetLogger("CONTAINER").Debugf("Node Name: %s Addr: %s \n", fabricPeerNode.ContainerName, firstInterfaceAddress)
 
 	// 2. 创建 sysctls
 	sysctls := map[string]string{
@@ -202,14 +203,7 @@ func CreateFabricPeerNode(client *docker.Client, fabricPeerNode *nodes.FabricPee
 		DNS: []string{configs.TopConfiguration.BackendServiceConfig.LocalNetworkAddress},
 	}
 	// 10. 进行容器的创建
-	response, err := client.ContainerCreate(
-		context.Background(),
-		containerConfig,
-		hostConfig,
-		nil,
-		nil,
-		fabricPeerNode.ContainerName,
-	)
+	response, err := createContainer(ctx, client, containerConfig, hostConfig, fabricPeerNode.ContainerName)
 	if err != nil {
 		return fmt.Errorf("create fabric peer node failed %v", err)
 	}

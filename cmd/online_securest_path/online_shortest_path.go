@@ -30,27 +30,7 @@ var (
 		GainCalculationStyle:   types.GainCalculationMode_SumEdgeGains, // 收益的计算模式
 		SimulationStrategy:     types.SimStrategy_PerPacketAck,
 	}
-	SimulationEvents = []*entities.SimEvent{
-		{
-			StartEpoch: 100,
-			UpdateRouters: []*entities.UpdateNormalRouter{
-				{
-					NormalRouterName:         "NormalRouter-6",
-					StartCorruptRatio:        0.8,
-					EndCorruptRatio:          0.9,
-					StartCorruptSpecialRatio: 0.0,
-					EndCorruptSpecialRatio:   0.0,
-				},
-				{
-					NormalRouterName:         "NormalRouter-7",
-					StartCorruptRatio:        0.0,
-					EndCorruptRatio:          0.1,
-					StartCorruptSpecialRatio: 0.0,
-					EndCorruptSpecialRatio:   0.0,
-				},
-			},
-		},
-	}
+	SimulationEvents = []*entities.SimEvent{}
 )
 
 func CreateOnlineSecurestPathCmd() *cobra.Command {

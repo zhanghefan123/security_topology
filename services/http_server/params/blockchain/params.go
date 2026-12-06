@@ -2,18 +2,14 @@ package blockchain
 
 import (
 	"zhanghefan123/security_topology/modules/entities/types"
-	"zhanghefan123/security_topology/services/http_server/params/blockchain/basic"
-	"zhanghefan123/security_topology/services/http_server/params/blockchain/chainmaker"
-	"zhanghefan123/security_topology/services/http_server/params/blockchain/fabric"
-	"zhanghefan123/security_topology/services/http_server/params/blockchain/fisco_bcos"
 )
 
 // BlockChainParams 联盟链相关参数
 type BlockChainParams struct {
-	BasicBlockChainParmas basic.BasicParams           `json:"basic_block_chain_params"`
-	ChainMakerParams      chainmaker.ChainMakerParams `json:"chain_maker_params"`
-	FabricParams          fabric.FabricParams         `json:"fabric_params"`
-	FiscoBcosParams       fisco_bcos.FiscoBcosParams  `json:"fisco_bcos_params"`
+	BasicBlockChainParmas BasicParams      `json:"basic_block_chain_params" mapstructure:"common"`
+	ChainMakerParams      ChainMakerParams `json:"chain_maker_params" mapstructure:"chainmaker"`
+	FabricParams          FabricParams     `json:"fabric_params" mapstructure:"fabric"`
+	FiscoBcosParams       FiscoBcosParams  `json:"fisco_bcos_params" mapstructure:"fisco_bcos"`
 }
 
 func ResolveBlockChainType(blockChainTypeString string) types.ChainType {
@@ -26,4 +22,12 @@ func ResolveBlockChainType(blockChainTypeString string) types.ChainType {
 	} else {
 		return types.ChainType_NonChain
 	}
+}
+
+type BasicParams struct {
+	ConsensusThreadCount int             `json:"consensus_thread_count" mapstructure:"consensus_thread_count"`
+	BlockchainTypeStr    string          `json:"blockchain_type" mapstructure:"blockchain_type"`
+	BlockchainType       types.ChainType `mapstructure:"-"`
+	ConsensusType        string          `json:"consensus_type" mapstructure:"consensus_type"`
+	DdosWarningRate      int             `json:"ddos_warning_rate" mapstructure:"ddos_warning_threshold"`
 }

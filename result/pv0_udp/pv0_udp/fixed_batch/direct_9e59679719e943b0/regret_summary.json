@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "metric": "path_score_rank",
+  "window_ms": 100,
+  "result_layout": "mab_unified_v1",
+  "packet_trace": false,
+  "start_realtime_us": 1795001351673000,
+  "counting_scope": "successfully_submitted_payload_packets_within_mab_observation_budget",
+  "cumulative_packets": 300000,
+  "cumulative_regret": 125064,
+  "known_segment_regret": 125064,
+  "accounted_packets": 300000,
+  "unclassified_packets": 0,
+  "missing_window_or_event_records": 0,
+  "missing_packet_records": 0,
+  "completed": true,
+  "collection_errors": [],
+  "window_curve_complete": true,
+  "packet_trace_complete": false,
+  "zero_packet_window_mean": null
+}

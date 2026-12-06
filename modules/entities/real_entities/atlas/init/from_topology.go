@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 	"zhanghefan123/security_topology/modules/entities/real_entities/atlas/entities"
-	"zhanghefan123/security_topology/services/http_server/params/node_and_link"
+	topologyparams "zhanghefan123/security_topology/services/http_server/params/topology"
 
 	"gonum.org/v1/gonum/graph/path"
 )
@@ -85,7 +85,7 @@ func (g *Graph) LoadBasicParams() error {
 func (g *Graph) LoadNodes() error {
 	for _, nodeParam := range g.GraphParams.Nodes {
 		var graphNode *entities.Node
-		graphNodeName, err := node_and_link.ResolveNodeNameWithNodeParam(&nodeParam)
+		graphNodeName, err := topologyparams.ResolveNodeNameWithNodeParam(&nodeParam)
 		if err != nil {
 			return fmt.Errorf("resolve node name failed, %s", err.Error())
 		}
@@ -108,11 +108,11 @@ func (g *Graph) LoadNodes() error {
 func (g *Graph) LoadLinks() error {
 	for _, linkParam := range g.GraphParams.Links {
 		// 拿到源和目的节点名称
-		sourceNodeName, err := node_and_link.ResolveNodeNameWithNodeParam(&(linkParam.SourceNode))
+		sourceNodeName, err := topologyparams.ResolveNodeNameWithNodeParam(&(linkParam.SourceNode))
 		if err != nil {
 			return fmt.Errorf("resolve node name failed, %s", err.Error())
 		}
-		targetNodeName, err := node_and_link.ResolveNodeNameWithNodeParam(&(linkParam.TargetNode))
+		targetNodeName, err := topologyparams.ResolveNodeNameWithNodeParam(&(linkParam.TargetNode))
 		if err != nil {
 			return fmt.Errorf("resolve node name failed, %s", err.Error())
 		}

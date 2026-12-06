@@ -3,11 +3,12 @@ package test
 import (
 	"fmt"
 	"testing"
-	"zhanghefan123/security_topology/utils/extract"
+
+	textutil "zhanghefan123/security_topology/utils/text"
 )
 
 func TestExtract(t *testing.T) {
-	index, err := extract.NumberFromString("LirNode-1231")
+	index, err := textutil.NumberFromString("LirNode-1231")
 	if err != nil {
 		return
 	}

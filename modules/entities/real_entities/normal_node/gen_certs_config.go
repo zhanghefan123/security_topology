@@ -2,12 +2,14 @@ package normal_node
 
 import (
 	"fmt"
-	"github.com/libp2p/go-libp2p/core/crypto"
-	"github.com/libp2p/go-libp2p/core/peer"
 	"os"
 	"path/filepath"
+
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
+
 	"zhanghefan123/security_topology/configs"
-	"zhanghefan123/security_topology/utils/dir"
+	fsutil "zhanghefan123/security_topology/utils/fs"
 )
 
 // GeneratePeerIdAndPrivateKey 进行密钥的生成
@@ -82,7 +84,7 @@ func (normalNode *NormalNode) GetPeerIdAndPrivateKeyPath() (error, string, strin
 	outputDir := filepath.Join(simulationDir, normalNode.ContainerName, "security")
 
 	// 创建目录
-	err := dir.Generate(outputDir)
+	err := fsutil.Generate(outputDir)
 	if err != nil {
 		return fmt.Errorf("get peer id and private key path failed: %w", err), "", ""
 	}

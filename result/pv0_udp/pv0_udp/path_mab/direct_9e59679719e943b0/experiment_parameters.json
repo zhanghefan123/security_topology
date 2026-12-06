@@ -1,0 +1,75 @@
+{
+  "algorithm": "PATH_MAB",
+  "batch_packets": 120,
+  "destination_port": 31315,
+  "execution_lifecycle": {
+    "backend_scope": "invocation",
+    "kernel_scope": "invocation",
+    "max_cases_per_topology": 32,
+    "measurement_seconds": 35,
+    "scheduling": "readiness_barriers",
+    "steps": [
+      "backend_ready",
+      "kernel_loaded",
+      "topology_ready_or_reused",
+      "prepare_all_nodes",
+      "init_algorithm",
+      "schedule_faults",
+      "receiver_ready",
+      "prepare_sender",
+      "synchronize_future_start",
+      "measure_and_join",
+      "collect_results",
+      "stop_all_nodes",
+      "reset_all_nodes"
+    ],
+    "topology_scope": "compatible_adjacent_cases"
+  },
+  "execution_overrides": {},
+  "experiment_type": 0,
+  "fault_seed": 1234,
+  "fault_update_count": 34,
+  "parameters": {
+    "hops": 4,
+    "candidate_edges_per_hop": 4,
+    "link_delay_ms": 10,
+    "packet_sending_interval": 0.0001,
+    "fault_mode": "random",
+    "fault_interval_ms": 1000,
+    "fault_start_ms": 1000,
+    "fault_edge_count": 4,
+    "fault_high_ppm": 100000,
+    "fault_low_ppm": 5000,
+    "duration_seconds": 35,
+    "learning_rate": 0.2,
+    "samples_per_node": 30,
+    "total_batches": 2500,
+    "mini_batch_packets": 30,
+    "min_ack_for_rtt": 100
+  },
+  "regret_statistics": {
+    "packet_trace": false,
+    "window_ms": 100
+  },
+  "result_directory": "/home/zhf/Projects/emulator/backend/cmd/final_result/online/pv0_udp/path_mab/direct_9e59679719e943b0",
+  "run_id": "89935c838ce65e8d55ce1d4504966312",
+  "sending_mode": "async_sampling_batches_catchup_v1",
+  "setting": {
+    "Index": 0,
+    "Mapping": {
+      "experiment_name": "path_mab/direct_9e59679719e943b0",
+      "experiment_run_index": "1",
+      "min_ack_for_rtt_estimation": "100",
+      "number_of_packets_per_link": "30",
+      "per_link_delay": "10",
+      "scenario_definition": "{\"parameters\":{\"hops\":4,\"candidate_edges_per_hop\":4,\"link_delay_ms\":10,\"packet_sending_interval\":0.0001,\"fault_mode\":\"random\",\"fault_interval_ms\":1000,\"fault_start_ms\":1000,\"fault_edge_count\":4,\"fault_high_ppm\":100000,\"fault_low_ppm\":5000,\"duration_seconds\":35,\"learning_rate\":0.2,\"samples_per_node\":30,\"total_batches\":2500,\"mini_batch_packets\":30,\"min_ack_for_rtt\":100},\"name\":\"path_mab/direct_9e59679719e943b0\",\"strategy\":3,\"delay_ms\":\"10\",\"learning_rate\":0.2,\"malicious_schedule\":{\"StartTimestamp\":0,\"UpdateInterval\":1000,\"MaxUpdateCount\":34,\"LargeRatio\":100000,\"LowRatio\":5000}}"
+    }
+  },
+  "topology_generation": {
+    "candidate_edges_per_hop": 4,
+    "high_packet_corruption_ratio": 5000,
+    "hop_count": 4,
+    "low_packet_corruption_ratio": 5000
+  },
+  "transport": "UDP"
+}

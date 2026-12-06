@@ -3,12 +3,13 @@ package steps
 import (
 	"fmt"
 	"math"
-	"zhanghefan123/security_topology/modules/entities/real_entities/online/entities"
-	"zhanghefan123/security_topology/modules/entities/real_entities/online/types"
-	"zhanghefan123/security_topology/utils/probs"
 
 	"chainmaker.org/chainmaker/common/v2/random/uuid"
 	"gonum.org/v1/gonum/graph/topo"
+
+	"zhanghefan123/security_topology/modules/entities/real_entities/online/entities"
+	"zhanghefan123/security_topology/modules/entities/real_entities/online/types"
+	"zhanghefan123/security_topology/utils/probability"
 )
 
 func (s *Simulator) StartOsmd() error {
@@ -22,19 +23,15 @@ func (s *Simulator) StartOsmd() error {
 		// 2.0 execute events
 		for index, simEvent := range s.SimEvents {
 			if epoch == simEvent.StartEpoch {
-				for _, updateRouter := range simEvent.UpdateRouters {
-					if selectedAbstractNormalRouter, ok := s.SimGraph.SimAbstractNodesMapping[updateRouter.NormalRouterName]; ok {
-						var selectedNormalRouter *entities.SimNormalRouter
-						if selectedNormalRouter, ok = selectedAbstractNormalRouter.ActualNode.(*entities.SimNormalRouter); ok {
-							err := selectedNormalRouter.Reset(updateRouter.StartCorruptRatio, updateRouter.EndCorruptRatio,
-								updateRouter.StartCorruptSpecialRatio, updateRouter.EndCorruptSpecialRatio)
-							if err != nil {
-								return fmt.Errorf("reset router %s err due to %w", updateRouter.NormalRouterName, err)
-							}
-						}
-					} else {
-						return fmt.Errorf("cannot find the normal router with description: %s\n", updateRouter.NormalRouterName)
+				for _, update := range simEvent.UpdateEdges {
+					edge := s.SimGraph.EdgeMapping[update.EdgeID]
+					if edge == nil {
+						return fmt.Errorf("unknown edge %s", update.EdgeID)
 					}
+					if err := update.Fault.Validate(); err != nil {
+						return err
+					}
+					edge.Fault = update.Fault
 				}
 				// delete the event
 				s.SimEvents = append(s.SimEvents[:index], s.SimEvents[index+1:]...)
@@ -160,7 +157,7 @@ func (s *Simulator) StartOsmd() error {
 		s.SimGraph.Regrets = append(s.SimGraph.Regrets, regret)
 
 		// 2.4.6 计算传输失败率
-		directedAbsLinks, directedAbsLinksMapping := currentEpochSelectedPath.GetDirectedAbsLinks() // 注意这个 abs links 既包括开头的 access link 还包括结尾的 access link
+		directedAbsLinks, directedAbsLinksMapping := currentEpochSelectedPath.GetEdges() // 注意这个 abs links 既包括开头的 access link 还包括结尾的 access link
 
 		for index, ackCount := range source.AckCounters {
 			var estimatedLegalRatio float64
@@ -179,15 +176,15 @@ func (s *Simulator) StartOsmd() error {
 		}
 
 		// 未进行探测的链路的非法率为 0
-		var directedAbsLink *entities.SimDirectedAbsLink
-		for _, directedAbsLink = range s.SimGraph.SimDirectedAbsLinks {
+		var directedAbsLink *entities.SimEdge
+		for _, directedAbsLink = range s.SimGraph.Edges {
 			if _, ok = directedAbsLinksMapping[directedAbsLink.Description]; !ok {
 				directedAbsLink.IllegalRatios = append(directedAbsLink.IllegalRatios, 0)
 			}
 		}
 
 		// 2.4.7 计算无偏估计
-		for _, directedPvLink := range s.SimGraph.SimDirectedAbsLinks {
+		for _, directedPvLink := range s.SimGraph.Edges {
 			// if the link is picked up
 			if _, ok = directedAbsLinksMapping[directedPvLink.Description]; ok {
 				illegalRatio := directedPvLink.IllegalRatios[epoch-1]
@@ -200,7 +197,7 @@ func (s *Simulator) StartOsmd() error {
 		}
 
 		// 2.4.8 更新各个节点的权重
-		for _, directedPvLink := range s.SimGraph.SimDirectedAbsLinks {
+		for _, directedPvLink := range s.SimGraph.Edges {
 			// rectified loss 最大为   probability * exp(-1 * learning rate)
 			currentEpochWeight := directedPvLink.ExploreProbabilities[epoch-1] * math.Exp(-s.SimulatorParams.LearningRate*directedPvLink.RectifiedLosses[epoch-1])
 			directedPvLink.Weights = append(directedPvLink.Weights, currentEpochWeight)
@@ -224,7 +221,7 @@ func (s *Simulator) InitAllEdgesProbabilities() {
 	numberOfPaths := len(s.SimGraph.AvailablePaths)
 	singlePathProbability := 1.0 / float64(numberOfPaths)
 	for _, simPath := range s.SimGraph.AvailablePaths {
-		for _, simAbsLink := range simPath.DirectedAbsLinks {
+		for _, simAbsLink := range simPath.Edges {
 			if len(simAbsLink.ExploreProbabilities) == 0 {
 				simAbsLink.ExploreProbabilities = append(simAbsLink.ExploreProbabilities, singlePathProbability)
 			} else {
@@ -244,93 +241,35 @@ func (s *Simulator) DetermineCurrentEpochSelectedPath(pathMapping map[string]flo
 			pathProbabilities = append(pathProbabilities, 0)
 		}
 	}
-	selectedPathIndex := probs.SampleDiscrete(pathProbabilities)
+	selectedPathIndex := probability.SampleDiscrete(pathProbabilities)
 	currentEpochSelectedPath := s.SimGraph.AvailablePaths[selectedPathIndex]
 	return currentEpochSelectedPath
 }
 
 func (s *Simulator) SetCurrentEdgesProbability(epoch int) {
-	for _, simAbsLink := range s.SimGraph.SimDirectedAbsLinks {
+	for _, simAbsLink := range s.SimGraph.Edges {
 		simAbsLink.CurrentEdgeProbability = simAbsLink.ExploreProbabilities[epoch-1]
 	}
 }
 
 func (s *Simulator) DecomposeToGetPathProbabilities() (map[string]float64, error) {
-	epsilon := 1e-9
-	pathMapping := make(map[string]float64)
-	// -------------------------------------- 寻找很多路 --------------------------------------\
-OutLoop:
-	for {
-		startPoint := s.SimGraph.SimAbstractNodesMapping[s.SimGraph.GraphParams.SourceDestParams.Source] // 拿到起始节点
-		currentPathDesc := ""                                                                            // 当前路径的描述
-		currentPath := make([]*entities.SimDirectedAbsLink, 0)                                           // 当前的路径
-		pathProbabilitiesList := make([]float64, 0)                                                      // 当前路径的各条边的概率
-		minimumEdgeProbability := math.MaxFloat64
-		// -------------------------------------- 寻找一条路 --------------------------------------
-	FindPathLoop:
-		for {
-			// 获取节点所有的出边
-			allOutputEdges, err := s.SimGraph.FindAllOutputEdges(startPoint)
-			if err != nil {
-				return nil, fmt.Errorf("cannot find all output edges due to %w", err)
-			}
-			// 进行所有的抽象边的遍历
-			moved := false
-			for _, outputEdge := range allOutputEdges {
-				if outputEdge.CurrentEdgeProbability > epsilon {
-					var sourceName, normalRouterName string
-					sourceName, _ = outputEdge.Source.GetSimNodeName()
-					normalRouterName, _ = outputEdge.Intermediate.GetSimNodeName()
-					currentPathDesc += fmt.Sprintf("%s,%s,", sourceName, normalRouterName)
-					pathProbabilitiesList = append(pathProbabilitiesList, outputEdge.CurrentEdgeProbability)
-					currentPath = append(currentPath, outputEdge)
-					startPoint = outputEdge.Target
-					// 更新最小的概率
-					if outputEdge.CurrentEdgeProbability < minimumEdgeProbability {
-						minimumEdgeProbability = outputEdge.CurrentEdgeProbability
-					}
-					moved = true
-					break
-				}
-			}
-
-			// 如果没有找到任何可用出边（遇到死胡同或残渣），强制退出寻找，防止死循环
-			if !moved {
-				break OutLoop
-			}
-
-			var startNodeName string
-			startNodeName, err = startPoint.GetSimNodeName()
-			if err != nil {
-				return nil, fmt.Errorf("get start node name failed due to: %w", err)
-			}
-			if startNodeName == s.SimGraph.GraphParams.SourceDestParams.Destination {
-				currentPathDesc += startNodeName
-				pathMapping[currentPathDesc] += minimumEdgeProbability
-				// 进行所选的这条路的遍历, 将所有边的概率减去这条路径上的边的概率的最小值
-				for _, inPathLink := range currentPath {
-					inPathLink.CurrentEdgeProbability -= minimumEdgeProbability
-				}
-				break FindPathLoop
-			}
-			// -------------------------------------- 寻找一条边 (概率大于0的边) --------------------------------------
-		}
-		// -------------------------------------- 寻找一条路 --------------------------------------
-
-		// 判断当前是否还有链路的概率大于 0
-		allZero := true
-		for _, simAbsLink := range s.SimGraph.SimDirectedAbsLinks {
-			if simAbsLink.CurrentEdgeProbability > epsilon {
-				allZero = false
-				break
+	result := make(map[string]float64)
+	for _, p := range s.SimGraph.AvailablePaths {
+		flow := 1.0
+		for _, edge := range p.Edges {
+			if edge.CurrentEdgeProbability < flow {
+				flow = edge.CurrentEdgeProbability
 			}
 		}
-		if allZero {
-			break
+		if flow <= 1e-9 {
+			continue
+		}
+		result[p.Description] = flow
+		for _, edge := range p.Edges {
+			edge.CurrentEdgeProbability -= flow
 		}
 	}
-	// -------------------------------------- 寻找很多路 --------------------------------------
-	return pathMapping, nil
+	return result, nil
 }
 
 func (s *Simulator) ProjectionBackToLegalPlane(source, destination *entities.SimAbstractNode, epoch int) error {
@@ -346,14 +285,12 @@ func (s *Simulator) ProjectionBackToLegalPlane(source, destination *entities.Sim
 		return fmt.Errorf("cannot sort nodes: %w", err)
 	}
 
-	// 2. 将 normal Nodes 进行删除
+	// 2. 图中仅包含端点和验证节点
 	pvRouterOrEndHosts := make([]*entities.SimAbstractNode, 0)
 	for index := 0; index < len(sortedNodes); index++ {
 		currentNode := sortedNodes[index]
 		if absNode, ok := currentNode.(*entities.SimAbstractNode); ok {
-			if absNode.Type != types.SimNetworkNodeType_NormalRouter {
-				pvRouterOrEndHosts = append(pvRouterOrEndHosts, absNode)
-			}
+			pvRouterOrEndHosts = append(pvRouterOrEndHosts, absNode)
 		} else {
 			return fmt.Errorf("cannot turn node into abstract node")
 		}
@@ -373,7 +310,7 @@ func (s *Simulator) ProjectionBackToLegalPlane(source, destination *entities.Sim
 				currentNode.Potential = 1.0
 			} else {
 				// 寻找所有的出边, 把他们的 w * potential 都拿过来
-				var allOutputEdges []*entities.SimDirectedAbsLink
+				var allOutputEdges []*entities.SimEdge
 				allOutputEdges, err = s.SimGraph.FindAllOutputEdges(currentNode)
 				if err != nil {
 					return fmt.Errorf("cannot find all output edges: %w", err)
@@ -388,7 +325,7 @@ func (s *Simulator) ProjectionBackToLegalPlane(source, destination *entities.Sim
 			}
 		} else if currentNode.Type == types.SimNetworkNodeType_PathValidationRouter {
 			// 寻找所有的出边, 把他们的 w * potential 都拿过来
-			var allOutputEdges []*entities.SimDirectedAbsLink
+			var allOutputEdges []*entities.SimEdge
 			allOutputEdges, err = s.SimGraph.FindAllOutputEdges(currentNode)
 			if err != nil {
 				return fmt.Errorf("cannot find all output edges: %w", err)
@@ -411,7 +348,7 @@ func (s *Simulator) ProjectionBackToLegalPlane(source, destination *entities.Sim
 	// 3.2 按照正向的拓扑排序进行节点的遍历
 	for index := 0; index < len(pvRouterOrEndHosts); index++ {
 		currentNode := pvRouterOrEndHosts[index]
-		var allOutputEdges []*entities.SimDirectedAbsLink
+		var allOutputEdges []*entities.SimEdge
 		allOutputEdges, err = s.SimGraph.FindAllOutputEdges(currentNode)
 		for _, outputEdge := range allOutputEdges {
 			// 避免分母的除0错误

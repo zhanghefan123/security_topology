@@ -1,6 +1,7 @@
 package chainmaker_prepare
 
 import (
+	"zhanghefan123/security_topology/modules/chain_prepares/chainmaker_runtime"
 	"zhanghefan123/security_topology/modules/logger"
 )
 
@@ -16,6 +17,7 @@ var (
 )
 
 type ChainMakerPrepare struct {
+	Runtime               *chainmaker_runtime.Run
 	nodeCount             int
 	peerIdList            []string
 	PeerIdToIndexMapping  map[string]int

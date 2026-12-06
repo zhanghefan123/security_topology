@@ -1,12 +1,14 @@
 package params
 
+import "zhanghefan123/security_topology/modules/nodeconfig"
+
 type GraphParams struct {
+	PathModel            string               `json:"path_model,omitempty"`
+	CandidatePaths       [][]string           `json:"candidate_paths,omitempty"` // Ordered real edge IDs; array index + 1 is the path ID.
 	SourceDestParams     *SourceDestParams    `json:"source_dest_params"`
 	KShortestPathParamas *KShortestPathParmas `json:"k_shortest_path_params"`
 	Nodes                []SimNodeParam       `json:"nodes"`
-	AccessLinks          []SimAbsLinkParam    `json:"access_links"`
-	PvLinks              []SimAbsLinkParam    `json:"pv_links"`
-	Links                []SimLinkParam       `json:"links"`
+	Edges                []SimLinkParam       `json:"edges"`
 	CoveragePaths        []string             `json:"coverage_paths"`
 	AvailablePaths       []string             `json:"available_paths"` // 可行的路径
 }
@@ -25,10 +27,8 @@ type KShortestPathParmas struct {
 
 // SimNodeParam 模拟节点的参数
 type SimNodeParam struct {
-	Index                     int               `json:"index"`
-	Type                      string            `json:"type"`
-	CorruptRatio              RatioDistribution `json:"corrupt_ratio"`
-	CorruptSpecialPacketRatio RatioDistribution `json:"corrupt_special_packet_ratio"`
+	Index int    `json:"index"`
+	Type  string `json:"type"`
 }
 
 // RatioDistribution 丢包/篡改包的概率分布
@@ -37,14 +37,10 @@ type RatioDistribution struct {
 	End   float64 `json:"end"`   // 结束值
 }
 
-type SimAbsLinkParam struct {
-	SourceNode       SimNodeParam `json:"source_node"`       // 链路的源节点
-	TargetNode       SimNodeParam `json:"target_node"`       // 链路的目的节点
-	IntermediateNode SimNodeParam `json:"intermediate_node"` // pvlink 的中间节点
-}
-
 // SimLinkParam 模拟链路的参数
 type SimLinkParam struct {
-	SourceNode SimNodeParam `json:"source_node"` // 链路的源节点
-	TargetNode SimNodeParam `json:"target_node"` // 链路的目的节点
+	EdgeID     string                `json:"edge_id"`
+	Fault      *nodeconfig.EdgeFault `json:"fault"`
+	SourceNode SimNodeParam          `json:"source_node"` // 链路的源节点
+	TargetNode SimNodeParam          `json:"target_node"` // 链路的目的节点
 }

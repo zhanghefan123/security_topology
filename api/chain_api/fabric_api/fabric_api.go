@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
+	"path/filepath"
 	"time"
+	"zhanghefan123/security_topology/configs"
+	"zhanghefan123/security_topology/modules/logger"
 
 	"github.com/hyperledger/fabric-gateway/pkg/client"
 	"github.com/hyperledger/fabric-gateway/pkg/hash"
@@ -22,10 +24,6 @@ import (
 
 const (
 	mspID        = "Org1MSP"
-	cryptoPath   = "/home/zhf/Projects/emulator/fabric-samples/test-network/organizations/peerOrganizations/org1.example.com"
-	certPath     = cryptoPath + "/users/User1@org1.example.com/msp/signcerts"
-	keyPath      = cryptoPath + "/users/User1@org1.example.com/msp/keystore"
-	tlsCertPath  = cryptoPath + "/peers/peer0.org1.example.com/tls/ca.crt"
 	peerEndpoint = "dns:///localhost:5051"
 	gatewayPeer  = "peer0.org1.example.com"
 )
@@ -35,139 +33,107 @@ var (
 // assetId = fmt.Sprintf("asset%d", now.Unix()*1e3+int64(now.Nanosecond())/1e6)
 )
 
-func GetContract() (*client.Contract, error) {
-	// The gRPC client connection should be shared by all Gateway connections to this endpoint
-	clientConnection := newGrpcConnection()
-	id := newIdentity()
-	sign := newSign()
-
-	// Create a Gateway connection for a specific client identity
-	gw, err := client.Connect(
-		id,
-		client.WithSign(sign),
-		client.WithHash(hash.SHA256),
-		client.WithClientConnection(clientConnection),
-		// Default timeouts for different gRPC calls
-		client.WithEvaluateTimeout(15*time.Second),
-		client.WithEndorseTimeout(10*time.Second),
-		client.WithSubmitTimeout(5*time.Second),
-		client.WithCommitStatusTimeout(100*time.Minute),
-	)
+// OpenContract returns ownership of both Gateway and gRPC resources to the task.
+func OpenContract(timeout time.Duration, contractName string) (*client.Contract, func() error, error) {
+	cryptoPath := filepath.Join(configs.TopConfiguration.PathConfig.FabricNetworkPath,
+		"organizations", "peerOrganizations", "org1.example.com")
+	conn, err := newGrpcConnection(filepath.Join(cryptoPath, "peers", gatewayPeer, "tls", "ca.crt"))
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect to gateway: %w", err)
+		return nil, nil, err
 	}
-
-	// Override default values for chaincode and channel name as they may differ in testing contexts.
-	chaincodeName := "secured"
-	if ccname := os.Getenv("CHAINCODE_NAME"); ccname != "" {
-		chaincodeName = ccname
+	fail := func(err error) (*client.Contract, func() error, error) { _ = conn.Close(); return nil, nil, err }
+	id, err := newIdentity(filepath.Join(cryptoPath, "users", "User1@org1.example.com", "msp", "signcerts"))
+	if err != nil {
+		return fail(err)
 	}
-
-	channelName := "mychannel"
-	if cname := os.Getenv("CHANNEL_NAME"); cname != "" {
-		channelName = cname
+	sign, err := newSign(filepath.Join(cryptoPath, "users", "User1@org1.example.com", "msp", "keystore"))
+	if err != nil {
+		return fail(err)
 	}
-
-	network := gw.GetNetwork(channelName)
-	contract := network.GetContract(chaincodeName)
-
-	return contract, nil
+	gw, err := client.Connect(id, client.WithSign(sign), client.WithHash(hash.SHA256),
+		client.WithClientConnection(conn), client.WithEvaluateTimeout(timeout),
+		client.WithEndorseTimeout(timeout), client.WithSubmitTimeout(timeout), client.WithCommitStatusTimeout(timeout))
+	if err != nil {
+		return fail(fmt.Errorf("connect Fabric gateway: %w", err))
+	}
+	chaincodeName, channelName := contractName, os.Getenv("CHANNEL_NAME")
+	if chaincodeName == "" {
+		chaincodeName = os.Getenv("CHAINCODE_NAME")
+	}
+	if chaincodeName == "" {
+		chaincodeName = "secured"
+	}
+	if channelName == "" {
+		channelName = "mychannel"
+	}
+	closeClient := func() error { return errors.Join(gw.Close(), conn.Close()) }
+	return gw.GetNetwork(channelName).GetContract(chaincodeName), closeClient, nil
 }
 
-// newGrpcConnection creates a gRPC connection to the Gateway server.
-func newGrpcConnection() *grpc.ClientConn {
-	certificatePEM, err := os.ReadFile(tlsCertPath)
+func newGrpcConnection(tlsCertPath string) (*grpc.ClientConn, error) {
+	pem, err := os.ReadFile(tlsCertPath)
 	if err != nil {
-		panic(fmt.Errorf("failed to read TLS certifcate file: %w", err))
+		return nil, err
 	}
-
-	certificate, err := identity.CertificateFromPEM(certificatePEM)
+	certificate, err := identity.CertificateFromPEM(pem)
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
-
-	certPool := x509.NewCertPool()
-	certPool.AddCert(certificate)
-	transportCredentials := credentials.NewClientTLSFromCert(certPool, gatewayPeer)
-
-	connection, err := grpc.NewClient(peerEndpoint, grpc.WithTransportCredentials(transportCredentials))
-	if err != nil {
-		panic(fmt.Errorf("failed to create gRPC connection: %w", err))
-	}
-
-	return connection
+	pool := x509.NewCertPool()
+	pool.AddCert(certificate)
+	return grpc.NewClient(peerEndpoint, grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(pool, gatewayPeer)))
 }
-
-// newIdentity creates a client identity for this Gateway connection using an X.509 certificate.
-func newIdentity() *identity.X509Identity {
-	certificatePEM, err := readFirstFile(certPath)
+func newIdentity(certPath string) (*identity.X509Identity, error) {
+	pem, err := readFirstFile(certPath)
 	if err != nil {
-		panic(fmt.Errorf("failed to read certificate file: %w", err))
+		return nil, err
 	}
-
-	certificate, err := identity.CertificateFromPEM(certificatePEM)
+	certificate, err := identity.CertificateFromPEM(pem)
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
-
-	id, err := identity.NewX509Identity(mspID, certificate)
-	if err != nil {
-		panic(err)
-	}
-
-	return id
+	return identity.NewX509Identity(mspID, certificate)
 }
-
-// newSign creates a function that generates a digital signature from a message digest using a private key.
-func newSign() identity.Sign {
-	privateKeyPEM, err := readFirstFile(keyPath)
+func newSign(keyPath string) (identity.Sign, error) {
+	pem, err := readFirstFile(keyPath)
 	if err != nil {
-		panic(fmt.Errorf("failed to read private key file: %w", err))
+		return nil, err
 	}
-
-	privateKey, err := identity.PrivateKeyFromPEM(privateKeyPEM)
+	key, err := identity.PrivateKeyFromPEM(pem)
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
-
-	sign, err := identity.NewPrivateKeySign(privateKey)
-	if err != nil {
-		panic(err)
-	}
-
-	return sign
+	return identity.NewPrivateKeySign(key)
 }
-
 func readFirstFile(dirPath string) ([]byte, error) {
-	dir, err := os.Open(dirPath)
+	entries, err := os.ReadDir(dirPath)
 	if err != nil {
 		return nil, err
 	}
-
-	fileNames, err := dir.Readdirnames(1)
-	if err != nil {
-		return nil, err
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			return os.ReadFile(filepath.Join(dirPath, entry.Name()))
+		}
 	}
-
-	return os.ReadFile(path.Join(dirPath, fileNames[0]))
+	return nil, fmt.Errorf("no identity file in %s", dirPath)
 }
 
 // This type of transaction would typically only be run once by an application the first time it was started after its
 // initial deployment. A new version of the chaincode deployed later would likely not need to run an "init" function.
 func initLedger(contract *client.Contract) {
-	fmt.Printf("\n--> Submit Transaction: InitLedger, function creates the initial set of assets on the ledger \n")
+	logger.GetLogger("FABRIC").Debugf("\n--> Submit Transaction: InitLedger, function creates the initial set of assets on the ledger \n")
 
 	_, err := contract.SubmitTransaction("InitLedger")
 	if err != nil {
 		panic(fmt.Errorf("failed to submit transaction: %w", err))
 	}
 
-	fmt.Printf("*** Transaction committed successfully\n")
+	logger.GetLogger("FABRIC").Debugf("*** Transaction committed successfully\n")
 }
 
 // GetAllAssets Evaluate a transaction to query ledger state.
 func GetAllAssets(contract *client.Contract) {
-	fmt.Println("\n--> Evaluate Transaction: GetAllAssets, function returns all the current assets on the ledger")
+	logger.GetLogger("FABRIC").Debug("\n--> Evaluate Transaction: GetAllAssets, function returns all the current assets on the ledger")
 
 	evaluateResult, err := contract.EvaluateTransaction("GetAllAssets")
 	if err != nil {
@@ -175,7 +141,7 @@ func GetAllAssets(contract *client.Contract) {
 	}
 	result := formatJSON(evaluateResult)
 
-	fmt.Printf("*** Result:%s\n", result)
+	logger.GetLogger("FABRIC").Debugf("*** Result:%s\n", result)
 }
 
 // CreateAsset Submit a transaction synchronously, blocking until it has been committed to the ledger.
@@ -183,19 +149,19 @@ func CreateAsset(contract *client.Contract, assetId string) error {
 	//fmt.Printf("\n--> Submit Transaction: CreateAsset, creates new asset with ID, Color, Size, Owner and AppraisedValue arguments \n")
 
 	startTime := time.Now()
-	_, err := contract.SubmitTransaction("CreateAsset", assetId, "yellow", "5", "Tom", "1300") // 如果没有执行完成就将一直阻塞在这里
-	fmt.Printf("submitTransaction finished elapsed %v\n", time.Since(startTime))               // 攻击主节点的时候，最久阻塞了 30 多秒
+	_, err := contract.SubmitTransaction("CreateAsset", assetId, "yellow", "5", "Tom", "1300")          // 如果没有执行完成就将一直阻塞在这里
+	logger.GetLogger("FABRIC").Debugf("submitTransaction finished elapsed %v\n", time.Since(startTime)) // 攻击主节点的时候，最久阻塞了 30 多秒
 	if err != nil {
 		return fmt.Errorf("failed to submit transaction: %v\n", err)
 	} else {
-		fmt.Printf("*** Transaction committed successfully\n")
+		logger.GetLogger("FABRIC").Debugf("*** Transaction committed successfully\n")
 	}
 	return nil
 }
 
 // ReadAssetByID Evaluate a transaction by assetID to query ledger state.
 func ReadAssetByID(contract *client.Contract, assetId string) {
-	fmt.Printf("\n--> Evaluate Transaction: ReadAsset, function returns asset attributes\n")
+	logger.GetLogger("FABRIC").Debugf("\n--> Evaluate Transaction: ReadAsset, function returns asset attributes\n")
 
 	evaluateResult, err := contract.EvaluateTransaction("ReadAsset", assetId)
 	if err != nil {
@@ -203,7 +169,7 @@ func ReadAssetByID(contract *client.Contract, assetId string) {
 	}
 	result := formatJSON(evaluateResult)
 
-	fmt.Printf("*** Result:%s\n", result)
+	logger.GetLogger("FABRIC").Debugf("*** Result:%s\n", result)
 }
 
 // TransferAssetAsync Submit transaction asynchronously, blocking until the transaction has been sent to the orderer, and allowing
@@ -213,7 +179,7 @@ func TransferAssetAsync(contract *client.Contract, assetId string, owner string)
 
 	_, commit, err := contract.SubmitAsync("TransferAsset", client.WithArguments(assetId, owner))
 	if err != nil {
-		fmt.Printf("failed to submit transaction asynchronously: %w", err)
+		logger.GetLogger("FABRIC").Errorf("failed to submit transaction asynchronously: %v", err)
 	}
 
 	//fmt.Printf("\n*** Successfully submitted transaction to transfer ownership from %s to Mark. \n", string(submitResult))
@@ -221,9 +187,9 @@ func TransferAssetAsync(contract *client.Contract, assetId string, owner string)
 
 	var commitStatus *client.Status
 	if commitStatus, err = commit.Status(); err != nil {
-		fmt.Printf("failed to get commit status: %w", err)
+		logger.GetLogger("FABRIC").Errorf("failed to get commit status: %v", err)
 	} else if !commitStatus.Successful {
-		fmt.Printf("transaction %s failed to commit with status: %d", commitStatus.TransactionID, int32(commitStatus.Code))
+		logger.GetLogger("FABRIC").Errorf("transaction %s failed to commit with status: %d", commitStatus.TransactionID, int32(commitStatus.Code))
 	}
 
 	//fmt.Printf("*** Transaction committed successfully\n")
@@ -231,14 +197,14 @@ func TransferAssetAsync(contract *client.Contract, assetId string, owner string)
 
 // Submit transaction, passing in the wrong number of arguments ,expected to throw an error containing details of any error responses from the smart contract.
 func exampleErrorHandling(contract *client.Contract) {
-	fmt.Println("\n--> Submit Transaction: UpdateAsset asset70, asset70 does not exist and should return an error")
+	logger.GetLogger("FABRIC").Debug("Submit UpdateAsset: exercising the expected missing-asset error")
 
 	_, err := contract.SubmitTransaction("UpdateAsset", "asset70", "blue", "5", "Tomoko", "300")
 	if err == nil {
 		panic("******** FAILED to return an error")
 	}
 
-	fmt.Println("*** Successfully caught the error:")
+	logger.GetLogger("FABRIC").Debug("caught expected transaction error")
 
 	var endorseErr *client.EndorseError
 	var submitErr *client.SubmitError
@@ -246,17 +212,17 @@ func exampleErrorHandling(contract *client.Contract) {
 	var commitErr *client.CommitError
 
 	if errors.As(err, &endorseErr) {
-		fmt.Printf("Endorse error for transaction %s with gRPC status %v: %s\n", endorseErr.TransactionID, status.Code(endorseErr), endorseErr)
+		logger.GetLogger("FABRIC").Errorf("Endorse error for transaction %s with gRPC status %v: %s\n", endorseErr.TransactionID, status.Code(endorseErr), endorseErr)
 	} else if errors.As(err, &submitErr) {
-		fmt.Printf("Submit error for transaction %s with gRPC status %v: %s\n", submitErr.TransactionID, status.Code(submitErr), submitErr)
+		logger.GetLogger("FABRIC").Errorf("Submit error for transaction %s with gRPC status %v: %s\n", submitErr.TransactionID, status.Code(submitErr), submitErr)
 	} else if errors.As(err, &commitStatusErr) {
 		if errors.Is(err, context.DeadlineExceeded) {
-			fmt.Printf("Timeout waiting for transaction %s commit status: %s", commitStatusErr.TransactionID, commitStatusErr)
+			logger.GetLogger("FABRIC").Errorf("Timeout waiting for transaction %s commit status: %s", commitStatusErr.TransactionID, commitStatusErr)
 		} else {
-			fmt.Printf("Error obtaining commit status for transaction %s with gRPC status %v: %s\n", commitStatusErr.TransactionID, status.Code(commitStatusErr), commitStatusErr)
+			logger.GetLogger("FABRIC").Errorf("Error obtaining commit status for transaction %s with gRPC status %v: %s\n", commitStatusErr.TransactionID, status.Code(commitStatusErr), commitStatusErr)
 		}
 	} else if errors.As(err, &commitErr) {
-		fmt.Printf("Transaction %s failed to commit with status %d: %s\n", commitErr.TransactionID, int32(commitErr.Code), err)
+		logger.GetLogger("FABRIC").Errorf("Transaction %s failed to commit with status %d: %s\n", commitErr.TransactionID, int32(commitErr.Code), err)
 	} else {
 		panic(fmt.Errorf("unexpected error type %T: %w", err, err))
 	}
@@ -267,12 +233,12 @@ func exampleErrorHandling(contract *client.Contract) {
 
 	details := statusErr.Details()
 	if len(details) > 0 {
-		fmt.Println("Error Details:")
+		logger.GetLogger("FABRIC").Error("Error Details:")
 
 		for _, detail := range details {
 			switch detail := detail.(type) {
 			case *gateway.ErrorDetail:
-				fmt.Printf("- address: %s; mspId: %s; message: %s\n", detail.Address, detail.MspId, detail.Message)
+				logger.GetLogger("FABRIC").Errorf("address=%s mspId=%s message=%s", detail.Address, detail.MspId, detail.Message)
 			}
 		}
 	}

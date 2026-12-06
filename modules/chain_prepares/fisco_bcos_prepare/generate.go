@@ -2,14 +2,17 @@ package fisco_bcos_prepare
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
 	"github.com/docker/docker/pkg/fileutils"
 	"github.com/otiai10/copy"
-	"os"
-	"path/filepath"
+
 	"zhanghefan123/security_topology/configs"
-	"zhanghefan123/security_topology/utils/dir"
-	"zhanghefan123/security_topology/utils/execute"
-	"zhanghefan123/security_topology/utils/file"
+	fsutil "zhanghefan123/security_topology/utils/fs"
+	"zhanghefan123/security_topology/utils/process"
 )
 
 const (
@@ -40,7 +43,6 @@ func (p *FiscoBcosPrepare) Generate() error {
 
 // generateSteps 按步骤进行初始化
 func (p *FiscoBcosPrepare) generatePrepareSteps(generateSteps []map[string]GenerateFunction) (err error) {
-	fmt.Println()
 	moduleNum := len(generateSteps)
 	for idx, initStep := range generateSteps {
 		for name, generateFunc := range initStep {
@@ -50,13 +52,12 @@ func (p *FiscoBcosPrepare) generatePrepareSteps(generateSteps []map[string]Gener
 			fiscoBcosPrepareWorkLogger.Infof("Generate STEP (%d/%d) => init step [%s] success)", idx+1, moduleNum, name)
 		}
 	}
-	fmt.Println()
 	return
 }
 
 func (p *FiscoBcosPrepare) CopyBuildChainShTemplate() error {
 	if _, ok := p.generateSteps[CopyBuildChainShTemplate]; ok {
-		fiscoBcosPrepareWorkLogger.Infof("already copy build chain sh template")
+		fiscoBcosPrepareWorkLogger.Debugf("already copy build chain sh template")
 		return nil
 	}
 
@@ -73,20 +74,26 @@ func (p *FiscoBcosPrepare) CopyBuildChainShTemplate() error {
 
 func (p *FiscoBcosPrepare) ModifyBuildChainSh() error {
 	if _, ok := p.generateSteps[ModifyBuildChainSh]; ok {
-		fiscoBcosPrepareWorkLogger.Infof("already execute modify build chain sh")
+		fiscoBcosPrepareWorkLogger.Debugf("already execute modify build chain sh")
 		return nil
 	}
 
-	replaceMap := map[string]string{
-		"{log_level}":            configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.LogLevel,
-		"{block_tx_count_limit}": fmt.Sprintf("%d", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.BlockTxCountLimit),
+	params := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams
+	if err := params.Validate(); err != nil {
+		return err
 	}
-
-	fmt.Printf("block_tx_count_limit == %d\n", configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.BlockTxCountLimit)
+	replaceMap := map[string]string{
+		"{log_level}":            params.LogLevel,
+		"{block_tx_count_limit}": fmt.Sprint(params.BlockTxCountLimit),
+		"{leader_period}":        fmt.Sprint(params.LeaderPeriod),
+		"{min_seal_time}":        fmt.Sprint(params.MinSealTime),
+		"{checkpoint_timeout}":   fmt.Sprint(params.CheckpointTimeout),
+		"{pipeline_size}":        fmt.Sprint(params.PipelineSize),
+	}
 
 	sourceFile := filepath.Join(configs.TopConfiguration.PathConfig.FiscoBcosExamplePath, "build_chain.sh")
 	targetFile := sourceFile
-	err := file.CopyAndReplaceTemplate(sourceFile, targetFile, replaceMap)
+	err := fsutil.CopyAndReplaceTemplate(sourceFile, targetFile, replaceMap)
 	if err != nil {
 		return fmt.Errorf("cannot copy and replace file due to: %v", err)
 	}
@@ -95,56 +102,9 @@ func (p *FiscoBcosPrepare) ModifyBuildChainSh() error {
 	return nil
 }
 
-// 被 ModifyBuildChainSh 替代了
-// ------------------------------------------------------------------------------------------------------
-/*
-func (p *FiscoBcosPrepare) ChangeLogLevel() error {
-	if _, ok := p.generateSteps[ChangeLogLevel]; ok {
-		fiscoBcosPrepareWorkLogger.Infof("already execute change log level")
-		return nil
-	}
-
-	// buildSh 文件
-	buildShFile := filepath.Join(configs.TopConfiguration.PathConfig.FiscoBcosExamplePath, "build_chain.sh")
-
-	var finalString = ""
-	// 获取文件句柄
-	{
-		var findFirstLogLevel = false
-		fileHandle, err := os.Open(buildShFile)
-		if err != nil {
-			return fmt.Errorf("error read buildShFile due to %v", err)
-		}
-		// 循环进行文件读取
-		scanner := bufio.NewScanner(fileHandle)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if !findFirstLogLevel && strings.Contains(line, "log_level=") {
-				line = fmt.Sprintf(`log_level="%s"`, configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.LogLevel)
-				findFirstLogLevel = true
-			}
-			finalString += fmt.Sprintf("%s\n", line)
-		}
-		err = fileHandle.Close()
-		if err != nil {
-			return fmt.Errorf("close file handle error %v", err)
-		}
-	}
-
-	err := file.WriteStringIntoFile(buildShFile, finalString)
-	if err != nil {
-		return fmt.Errorf("write string into file error: %v", err)
-	}
-
-	p.generateSteps[ChangeLogLevel] = struct{}{}
-	return nil
-}
-*/
-// ------------------------------------------------------------------------------------------------------
-
 func (p *FiscoBcosPrepare) ExecuteBuildChainSh() error {
 	if _, ok := p.generateSteps[ExecuteBuildChainSh]; ok {
-		fiscoBcosPrepareWorkLogger.Infof("already execute build_chain.sh")
+		fiscoBcosPrepareWorkLogger.Debugf("already execute build_chain.sh")
 		return nil
 	}
 
@@ -152,25 +112,18 @@ func (p *FiscoBcosPrepare) ExecuteBuildChainSh() error {
 	p2pStartPort := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.P2pStartPort
 	rpcStartPort := configs.TopConfiguration.StartTopologyParams.BlockChainParams.FiscoBcosParams.RpcStartPort
 
-	err := dir.WithContextManager(fiscoExamplePath, func() error {
-		commandArgs := []string{
-			"build_chain.sh",
-			"-D",
-			"-l",
-			fmt.Sprintf("127.0.0.1:%d", p.fiscoBcosNodeCount),
-			"-p",
-			fmt.Sprintf("%d,%d", p2pStartPort, rpcStartPort),
-		}
-		err := execute.Command("bash", commandArgs)
-		if err != nil {
-			return fmt.Errorf("failed to execute build_chain.sh")
-		} else {
-			return nil
-		}
-	})
-
-	if err != nil {
-		return fmt.Errorf("fail to execute build_chain.sh")
+	commandArgs := []string{
+		"build_chain.sh",
+		"-D",
+		"-l",
+		fmt.Sprintf("127.0.0.1:%d", p.fiscoBcosNodeCount),
+		"-p",
+		fmt.Sprintf("%d,%d", p2pStartPort, rpcStartPort),
+	}
+	command := exec.Command("bash", commandArgs...)
+	command.Dir = fiscoExamplePath
+	if err := process.RunTask(command, "fisco.prepare_chain"); err != nil {
+		return fmt.Errorf("execute build_chain.sh: %w", err)
 	}
 
 	p.generateSteps[ExecuteBuildChainSh] = struct{}{}
@@ -184,7 +137,7 @@ ModifyNodesJson
 */
 func (p *FiscoBcosPrepare) ModifyNodesJson() error {
 	if _, ok := p.generateSteps[ModifyNodesJson]; ok {
-		fiscoBcosPrepareWorkLogger.Infof("already modify nodes json")
+		fiscoBcosPrepareWorkLogger.Debugf("already modify nodes json")
 		return nil
 	}
 
@@ -193,10 +146,11 @@ func (p *FiscoBcosPrepare) ModifyNodesJson() error {
 	finalString := ""
 	finalString += "{\"nodes\":["
 	for index, ipAddress := range p.firstIpAddresses {
+		host := strings.Split(ipAddress, "/")[0]
 		if index != len(p.firstIpAddresses)-1 {
-			finalString += fmt.Sprintf("\"%s:%d\",", ipAddress[:len(ipAddress)-3], p.p2pStartPort+index)
+			finalString += fmt.Sprintf("\"%s:%d\",", host, p.p2pStartPort+index)
 		} else {
-			finalString += fmt.Sprintf("\"%s:%d\"", ipAddress[:len(ipAddress)-3], p.p2pStartPort+index)
+			finalString += fmt.Sprintf("\"%s:%d\"", host, p.p2pStartPort+index)
 		}
 	}
 	finalString += "]}"
@@ -206,7 +160,7 @@ func (p *FiscoBcosPrepare) ModifyNodesJson() error {
 
 	for index := range p.fiscoBcosNodeCount {
 		nodesJsonFilePath := filepath.Join(fiscoExamplePath, fmt.Sprintf("nodes/127.0.0.1/node%d/nodes.json", index))
-		err := file.WriteStringIntoFile(nodesJsonFilePath, finalString)
+		err := fsutil.WriteStringIntoFile(nodesJsonFilePath, finalString)
 		if err != nil {
 			return fmt.Errorf("modify nodes.json failed")
 		}
@@ -218,7 +172,7 @@ func (p *FiscoBcosPrepare) ModifyNodesJson() error {
 
 func (p *FiscoBcosPrepare) ConsolePrepareWork() error {
 	if _, ok := p.generateSteps[ConsolePrepareWork]; ok {
-		fiscoBcosPrepareWorkLogger.Infof("already prepare console")
+		fiscoBcosPrepareWorkLogger.Debugf("already prepare console")
 		return nil
 	}
 

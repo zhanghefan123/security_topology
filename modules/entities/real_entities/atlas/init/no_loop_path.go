@@ -2,10 +2,12 @@ package atlasinit
 
 import (
 	"fmt"
-	"gonum.org/v1/gonum/graph/topo"
 	"sort"
+
+	"gonum.org/v1/gonum/graph/topo"
+
 	"zhanghefan123/security_topology/modules/entities/real_entities/atlas/entities"
-	"zhanghefan123/security_topology/utils/file"
+	fsutil "zhanghefan123/security_topology/utils/fs"
 )
 
 func PrunePaths(atlasComplexGraph *Graph, requiredNumberOfPaths int) {
@@ -114,7 +116,7 @@ func WritePathsIntoFile(destinationFile string, paths []*entities.Path) error {
 			finalString += path.String()
 		}
 	}
-	err := file.WriteStringIntoFile(destinationFile, finalString)
+	err := fsutil.WriteStringIntoFile(destinationFile, finalString)
 	if err != nil {
 		return fmt.Errorf("write string into file error: %v", err)
 	}

@@ -80,12 +80,9 @@ const (
 	NetworkNodeType_EtcdService     NetworkNodeType = 1
 	NetworkNodeType_PositionService NetworkNodeType = 2
 	NetworkNodeType_Router          NetworkNodeType = 3
-	NetworkNodeType_NormalNode      NetworkNodeType = 4
-	NetworkNodeType_ConsensusNode   NetworkNodeType = 5
 	NetworkNodeType_ChainMakerNode  NetworkNodeType = 6
 	NetworkNodeType_MaliciousNode   NetworkNodeType = 7
 	NetworkNodeType_LirNode         NetworkNodeType = 8
-	NetworkNodeType_Entrance        NetworkNodeType = 9
 	NetworkNodeType_GroundStation   NetworkNodeType = 10
 	NetworkNodeType_FabricPeerNode  NetworkNodeType = 11
 	NetworkNodeType_FabricOrderNode NetworkNodeType = 12
@@ -101,12 +98,9 @@ var (
 		1:  "EtcdService",
 		2:  "PositionService",
 		3:  "Router",
-		4:  "NormalNode",
-		5:  "ConsensusNode",
 		6:  "ChainMakerNode",
 		7:  "MaliciousNode",
 		8:  "LirNode",
-		9:  "Entrance",
 		10: "GroundStation",
 		11: "FabricPeerNode",
 		12: "FabricOrderNode",
@@ -119,12 +113,9 @@ var (
 		"EtcdService":     1,
 		"PositionService": 2,
 		"Router":          3,
-		"NormalNode":      4,
-		"ConsensusNode":   5,
 		"ChainMakerNode":  6,
 		"MaliciousNode":   7,
 		"LirNode":         8,
-		"Entrance":        9,
 		"GroundStation":   10,
 		"FabricPeerNode":  11,
 		"FabricOrderNode": 12,
@@ -225,27 +216,24 @@ const file_entities_proto_rawDesc = "" +
 	"\x05Logic\x10\x00\x12\v\n" +
 	"\aCreated\x10\x01\x12\v\n" +
 	"\aSTOPPED\x10\x02\x12\v\n" +
-	"\aStarted\x10\x03*\xaf\x02\n" +
+	"\aStarted\x10\x03*\xb5\x02\n" +
 	"\x0fNetworkNodeType\x12\x13\n" +
 	"\x0fNormalSatellite\x10\x00\x12\x0f\n" +
 	"\vEtcdService\x10\x01\x12\x13\n" +
 	"\x0fPositionService\x10\x02\x12\n" +
 	"\n" +
-	"\x06Router\x10\x03\x12\x0e\n" +
-	"\n" +
-	"NormalNode\x10\x04\x12\x11\n" +
-	"\rConsensusNode\x10\x05\x12\x12\n" +
+	"\x06Router\x10\x03\x12\x12\n" +
 	"\x0eChainMakerNode\x10\x06\x12\x11\n" +
 	"\rMaliciousNode\x10\a\x12\v\n" +
-	"\aLirNode\x10\b\x12\f\n" +
-	"\bEntrance\x10\t\x12\x11\n" +
+	"\aLirNode\x10\b\x12\x11\n" +
 	"\rGroundStation\x10\n" +
 	"\x12\x12\n" +
 	"\x0eFabricPeerNode\x10\v\x12\x13\n" +
 	"\x0fFabricOrderNode\x10\f\x12\x10\n" +
 	"\fLiRSatellite\x10\r\x12\x11\n" +
 	"\rFiscoBcosNode\x10\x0e\x12\x0f\n" +
-	"\vVirtualNode\x10\x0f*\x86\x01\n" +
+	"\vVirtualNode\x10\x0f\"\x04\b\x04\x10\x04\"\x04\b\x05\x10\x05\"\x04\b\t\x10\t*\n" +
+	"NormalNode*\rConsensusNode*\bEntrance*\x86\x01\n" +
 	"\x0fNetworkLinkType\x12\x1b\n" +
 	"\x17IntraOrbitSatelliteLink\x10\x00\x12\x1b\n" +
 	"\x17InterOrbitSatelliteLink\x10\x01\x12\x17\n" +
